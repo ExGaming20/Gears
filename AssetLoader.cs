@@ -14,7 +14,9 @@ namespace Gears
         // from. A sub-shader name like "BaseVertex" is looked up there first, so a bundle can ship its
         // own raw shaders in any folder. A name that is not in the map is left alone and the engine's
         // normal lookup (its own Raw Shaders folder) applies.
-        public static void LoadShader(string name, string path, int? explicitUUID = null, IReadOnlyDictionary<string, string>? rawShaders = null)
+        public static void LoadShader(string name, string path, int? explicitUUID = null,
+            IReadOnlyDictionary<string, string>? rawShaders = null,
+            ShaderUniformLayout? uniformLayout = null)
         {
             string? InBundle(string? subName)
             {
@@ -41,6 +43,9 @@ namespace Gears
 
             if (drawableShader)
             {
+                string? vertexName = null;
+                string? fragmentName = null;
+                string? geometryName = null;
                 string? vertexPath = null;
                 string? fragmentPath = null;
                 string? geometryPath = null;
@@ -49,29 +54,53 @@ namespace Gears
                 {
                     foreach (JsonElement sub in subShaders.EnumerateArray())
                     {
-                        if (sub.TryGetProperty("Vertex", out JsonElement v)) vertexPath = InBundle(v.GetString());
-                        if (sub.TryGetProperty("Fragment", out JsonElement f)) fragmentPath = InBundle(f.GetString());
-                        if (sub.TryGetProperty("Geometry", out JsonElement g)) geometryPath = InBundle(g.GetString());
+                        if (sub.TryGetProperty("Vertex", out JsonElement v))
+                        {
+                            vertexName = v.GetString();
+                            vertexPath = InBundle(vertexName);
+                        }
+                        if (sub.TryGetProperty("Fragment", out JsonElement f))
+                        {
+                            fragmentName = f.GetString();
+                            fragmentPath = InBundle(fragmentName);
+                        }
+                        if (sub.TryGetProperty("Geometry", out JsonElement g))
+                        {
+                            geometryName = g.GetString();
+                            geometryPath = InBundle(geometryName);
+                        }
                     }
                 }
 
-                Shader shader = new Shader(new ShaderProgram(vertexPath, fragmentPath, geometryPath, null, true), name, explicitUUID);
+                // A Shader asset normally carries the uniform list already merged by the bundle
+                // maker. Loose .nlsf files and older bundles without that list can still use the
+                // individual raw shader metadata that was loaded alongside them.
+                uniformLayout ??= AssetBundleLoader.MergeRawShaderLayouts(vertexName, geometryName, fragmentName);
+
+                Shader shader = new Shader(new ShaderProgram(vertexPath, fragmentPath, geometryPath, null, true, uniformLayout), name, explicitUUID);
                 Game.Shaders.Add(shader);
                 Game.ShaderByUUID[shader.UUID] = shader;
             }
             else
             {
+                string? computeName = null;
                 string? computePath = null;
 
                 if (doc.RootElement.TryGetProperty("SubShaders", out JsonElement subShaders))
                 {
                     foreach (JsonElement sub in subShaders.EnumerateArray())
                     {
-                        if (sub.TryGetProperty("Compute", out JsonElement c)) computePath = InBundle(c.GetString());
+                        if (sub.TryGetProperty("Compute", out JsonElement c))
+                        {
+                            computeName = c.GetString();
+                            computePath = InBundle(computeName);
+                        }
                     }
                 }
 
-                Shader shader = new Shader(new ShaderProgram(null, null, null, computePath), name, explicitUUID);
+                uniformLayout ??= AssetBundleLoader.MergeRawShaderLayouts(computeName);
+
+                Shader shader = new Shader(new ShaderProgram(null, null, null, computePath, false, uniformLayout), name, explicitUUID);
                 shader.ReloadShader();
                 Game.Shaders.Add(shader);
                 Game.ShaderByUUID[shader.UUID] = shader;

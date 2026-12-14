@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OpenTK.Mathematics;
@@ -13,6 +16,10 @@ namespace Gears.World
 {
     public static class SceneSerializer
     {
+        public const int FormatVersion = 1;
+        public const string TypeScene = "Scene";
+        public const string TypePrefab = "Prefab";
+
         // Public so other systems (e.g. the asset bundle loader) can match a
         // "Component" meta entry's Name to a real type without re-scanning
         // assemblies themselves.
@@ -44,46 +51,155 @@ namespace Gears.World
         }
 
         // -----------------------------------------------------------------
+        // UUIDs
+        // GameObject and Scene have no UUID member, so the serializer keeps
+        // them in a weak table (the entry dies with the object). Move this
+        // to a real property on GameObject when you want other systems to
+        // use it.
+        // -----------------------------------------------------------------
+
+        private static readonly ConditionalWeakTable<object, string> _uuids = new();
+
+        public static string GetUUID(object owner)
+        {
+            if (_uuids.TryGetValue(owner, out var id)) return id;
+            id = Guid.NewGuid().ToString();
+            _uuids.Add(owner, id);
+            return id;
+        }
+
+        public static void SetUUID(object owner, string uuid) => _uuids.AddOrUpdate(owner, uuid);
+
+        // Gives a loaded object tree new UUIDs. Use it after you copy a prefab
+        // so two copies never share a UUID.
+        public static void RegenerateUUIDs(GameObject go)
+        {
+            // Algorithm: depth-first traversal (pre-order)
+            SetUUID(go, Guid.NewGuid().ToString());
+
+            foreach (var child in go.Children)
+                RegenerateUUIDs(child);
+        }
+
+        // -----------------------------------------------------------------
         // Load (parser)
         // -----------------------------------------------------------------
 
-        public static Scene Load(string json, string sceneName = "Scene")
+        // Loads a "Scene" or "Prefab" file as a Scene. freshUUIDs = true ignores
+        // the UUIDs in the file and makes new ones.
+        public static Scene Load(string json, string sceneName = "Scene", bool freshUUIDs = false)
         {
             var root = JsonNode.Parse(json)!.AsObject();
-            string name = root["Name"]?.GetValue<string>() ?? sceneName;
-            var scene = new Scene(name);
+            CheckHeader(root, sceneName);
 
-            if (root["Root"] is JsonObject rootNodes)
+            string name = ReadString(root["Name"]) ?? sceneName;
+            var scene = new Scene(name);
+            SetUUID(scene, ReadUUID(root["UUID"], freshUUIDs));
+
+            if (root["Objects"] is JsonArray objects)
             {
-                foreach (var kvp in rootNodes)
+                for (int i = 0; i < objects.Count; i++)
                 {
-                    var go = BuildGameObject(kvp.Key, kvp.Value!.AsObject());
-                    scene.MakeGameObject(go);
+                    if (objects[i] is JsonObject node)
+                        scene.MakeGameObject(BuildGameObject(node, freshUUIDs));
                 }
             }
 
             return scene;
         }
 
-        private static GameObject BuildGameObject(string name, JsonObject node)
+        // Prefab files that the bundle loader found, by asset name. The text stays in
+        // memory and each InstantiatePrefab call reads it again.
+        private static readonly Dictionary<string, string> _prefabs = new();
+
+        public static void RegisterPrefab(string name, string json) => _prefabs[name] = json;
+
+        public static void UnregisterPrefab(string name) => _prefabs.Remove(name);
+
+        public static bool IsPrefabRegistered(string name) => _prefabs.ContainsKey(name);
+
+        public static List<GameObject> InstantiatePrefab(string name, GameObject? parent = null, Scene? scene = null)
         {
-            var go = new GameObject(name);
+            if (!_prefabs.TryGetValue(name, out var json))
+            {
+                Logger.Instance.LogWarning($"Prefab '{name}' is not registered. Load its asset bundle first.");
+                return new List<GameObject>();
+            }
+
+            return Instantiate(json, parent, scene);
+        }
+
+        // Makes new objects from a "Prefab" (or "Scene") file. Every copy gets
+        // new UUIDs. With a parent, the roots go under it. With a scene and no
+        // parent, the roots go into the scene. Else the caller must place them.
+        public static List<GameObject> Instantiate(string json, GameObject? parent = null, Scene? scene = null)
+        {
+            var root = JsonNode.Parse(json)!.AsObject();
+            CheckHeader(root, "Prefab");
+
+            var result = new List<GameObject>();
+
+            if (root["Objects"] is JsonArray objects)
+            {
+                for (int i = 0; i < objects.Count; i++)
+                {
+                    if (objects[i] is not JsonObject node) continue;
+
+                    var go = BuildGameObject(node, true);
+
+                    if (parent != null) go.SetParent(parent);
+                    else scene?.MakeGameObject(go);
+
+                    result.Add(go);
+                }
+            }
+
+            return result;
+        }
+
+        private static void CheckHeader(JsonObject root, string label)
+        {
+            int version = 1;
+            if (root["FormatVersion"] is JsonValue v && v.TryGetValue<int>(out var n)) version = n;
+
+            if (version > FormatVersion)
+                Logger.Instance.LogWarning($"Scene load: '{label}' has format version {version}, this engine reads up to {FormatVersion}. Some data may be ignored.");
+        }
+
+        private static string ReadUUID(JsonNode? node, bool fresh)
+        {
+            if (!fresh && node is JsonValue val && val.TryGetValue<string>(out var s) && Guid.TryParse(s, out var g))
+                return g.ToString();
+
+            return Guid.NewGuid().ToString();
+        }
+
+        private static GameObject BuildGameObject(JsonObject node, bool freshUUIDs)
+        {
+            // Algorithm: depth-first traversal (pre-order)
+            var go = new GameObject(ReadString(node["Name"]) ?? "GameObject");
+            SetUUID(go, ReadUUID(node["UUID"], freshUUIDs));
 
             go.Transform.LocalPosition = ReadVector3(node["Position"]);
             go.Transform.LocalEulerAngles = ReadVector3(node["Rotation"]);
             go.Transform.LocalScale = ReadVector3(node["Scale"], Vector3.One);
 
-            if (node["Components"] is JsonObject components)
+            if (node["Components"] is JsonArray components)
             {
-                foreach (var comp in components)
-                    BuildComponent(go, comp.Key, comp.Value as JsonObject);
+                for (int i = 0; i < components.Count; i++)
+                {
+                    if (components[i] is JsonObject comp)
+                        BuildComponent(go, comp);
+                }
             }
 
-            if (node["Children"] is JsonObject children)
+            if (node["Children"] is JsonArray children)
             {
-                foreach (var child in children)
+                for (int i = 0; i < children.Count; i++)
                 {
-                    var childGo = BuildGameObject(child.Key, child.Value!.AsObject());
+                    if (children[i] is not JsonObject child) continue;
+
+                    var childGo = BuildGameObject(child, freshUUIDs);
                     childGo.SetParent(go);
                 }
             }
@@ -91,8 +207,16 @@ namespace Gears.World
             return go;
         }
 
-        private static void BuildComponent(GameObject go, string typeName, JsonObject? fields)
+        private static void BuildComponent(GameObject go, JsonObject fields)
         {
+            string? typeName = ReadString(fields["Type"]);
+
+            if (typeName == null)
+            {
+                Logger.Instance.LogWarning($"Scene load: component without a Type on '{go.Name}', skipped.");
+                return;
+            }
+
             if (!ComponentTypes.TryGetValue(typeName, out var type))
             {
                 Logger.Instance.LogWarning($"Scene load: unknown component type '{typeName}' on '{go.Name}', skipped.");
@@ -103,10 +227,11 @@ namespace Gears.World
 
             // Fields are set before the component is attached, so Awake()/Start()
             // (fired inside GameObject.AddComponent) see real values, not defaults.
-            if (fields != null)
+            // A missing field keeps the default from the component's constructor.
+            foreach (var field in fields)
             {
-                foreach (var field in fields)
-                    SetMember(component, type, field.Key, field.Value);
+                if (field.Key == "Type") continue;
+                SetMember(component, type, field.Key, field.Value);
             }
 
             go.AddComponent(component);
@@ -142,24 +267,56 @@ namespace Gears.World
             if (targetType == typeof(double)) return (double)ReadFloat(node);
             if (targetType.IsEnum) return Enum.ToObject(targetType, ReadInt(node));
 
-            if (targetType == typeof(Vector2) && node is JsonObject v2)
-                return new Vector2(ReadFloat(v2["X"]), ReadFloat(v2["Y"]));
+            if (targetType == typeof(Vector2) && node is JsonArray v2 && v2.Count >= 2)
+                return new Vector2(ReadFloat(v2[0]), ReadFloat(v2[1]));
 
-            if (targetType == typeof(Vector3) && node is JsonObject v3)
-                return new Vector3(ReadFloat(v3["X"]), ReadFloat(v3["Y"]), ReadFloat(v3["Z"]));
+            if (targetType == typeof(Vector3) && node is JsonArray v3 && v3.Count >= 3)
+                return new Vector3(ReadFloat(v3[0]), ReadFloat(v3[1]), ReadFloat(v3[2]));
 
-            if (targetType == typeof(Vector2i) && node is JsonObject v2i)
-                return new Vector2i(ReadInt(v2i["X"]), ReadInt(v2i["Y"]));
+            if (targetType == typeof(Vector4) && node is JsonArray v4 && v4.Count >= 4)
+                return new Vector4(ReadFloat(v4[0]), ReadFloat(v4[1]), ReadFloat(v4[2]), ReadFloat(v4[3]));
 
-            if (targetType == typeof(Color4) && node is JsonObject col)
-                return new Color4(ReadFloat(col["R"]), ReadFloat(col["G"]), ReadFloat(col["B"]), ReadFloat(col["A"]));
+            if (targetType == typeof(Vector2i) && node is JsonArray v2i && v2i.Count >= 2)
+                return new Vector2i(ReadInt(v2i[0]), ReadInt(v2i[1]));
 
-            if (targetType == typeof(Mesh)) return FindLoadedAssets.FindMesh(node.GetValue<string>());
-            if (targetType == typeof(Texture)) return FindLoadedAssets.FindTexture(node.GetValue<string>());
-            if (targetType == typeof(Material)) return FindLoadedAssets.FindMaterial(node.GetValue<string>());
+            if (targetType == typeof(Color4) && node is JsonArray col && col.Count >= 3)
+                return new Color4(ReadFloat(col[0]), ReadFloat(col[1]), ReadFloat(col[2]), col.Count >= 4 ? ReadFloat(col[3]) : 1f);
+
+            // Asset references are a UUID string. A string that is not a GUID is
+            // treated as an asset name (the save code writes a name when it cannot
+            // find the UUID). The engine UUID is Guid.GetHashCode(), same as the
+            // bundle loader. The "" name stops a null name from matching a null name.
+            if (targetType == typeof(Mesh))
+            {
+                string s = node.GetValue<string>();
+                Mesh? m = Guid.TryParse(s, out Guid g) ? FindLoadedAssets.FindMesh("", g.GetHashCode()) : FindLoadedAssets.FindMesh(s);
+                if (m == null) Logger.Instance.LogWarning($"Scene load: mesh '{s}' is not loaded, left empty.");
+                return m;
+            }
+
+            if (targetType == typeof(Texture))
+            {
+                string s = node.GetValue<string>();
+                Texture? t = Guid.TryParse(s, out Guid g) ? FindLoadedAssets.FindTexture("", g.GetHashCode()) : FindLoadedAssets.FindTexture(s);
+                if (t == null) Logger.Instance.LogWarning($"Scene load: texture '{s}' is not loaded, left empty.");
+                return t;
+            }
+
+            if (targetType == typeof(Material))
+            {
+                string s = node.GetValue<string>();
+                Material? mat = Guid.TryParse(s, out Guid g) ? FindLoadedAssets.FindMaterial("", g.GetHashCode()) : FindLoadedAssets.FindMaterial(s);
+                if (mat == null) Logger.Instance.LogWarning($"Scene load: material '{s}' is not loaded, left empty.");
+                return mat;
+            }
 
             Logger.Instance.LogWarning($"Scene load: no converter for type '{targetType.Name}', skipped.");
             return null;
+        }
+
+        private static string? ReadString(JsonNode? node)
+        {
+            return node is JsonValue val && val.TryGetValue<string>(out var s) ? s : null;
         }
 
         private static Vector3 ReadVector3(JsonNode? node, Vector3 fallback = default)
@@ -188,33 +345,101 @@ namespace Gears.World
         // Save (constructor)
         // -----------------------------------------------------------------
 
-        private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+        private sealed class SaveContext
+        {
+            // One default instance per component type, to skip values that equal the default.
+            public readonly Dictionary<Type, object?> Defaults = new();
+
+            // Bundles that the saved asset references came from.
+            public readonly List<AssetBundle> Bundles = new();
+        }
+
+        private static readonly JsonSerializerOptions LeafOptions = new()
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
 
         public static string Save(Scene scene)
         {
-            var rootNodes = new JsonObject();
+            var ctx = new SaveContext();
+            var objects = new JsonArray();
+
             foreach (var go in scene.RootObjects)
-                rootNodes[go.Name] = WriteGameObject(go);
+                objects.Add(WriteGameObject(go, ctx));
 
-            var root = new JsonObject
-            {
-                ["Name"] = scene.Name,
-                ["Root"] = rootNodes
-            };
-
-            return root.ToJsonString(WriteOptions);
+            return Finish(TypeScene, scene.Name, GetUUID(scene), objects, ctx);
         }
 
-        private static JsonObject WriteGameObject(GameObject go)
+        // Saves one object tree as a prefab file. Pass the old prefabUUID to keep
+        // the same prefab identity when you save again.
+        public static string SavePrefab(GameObject root, string? prefabUUID = null)
         {
-            return new JsonObject
+            var ctx = new SaveContext();
+            var objects = new JsonArray();
+            objects.Add(WriteGameObject(root, ctx));
+
+            return Finish(TypePrefab, root.Name, prefabUUID ?? Guid.NewGuid().ToString(), objects, ctx);
+        }
+
+        private static string Finish(string type, string name, string uuid, JsonArray objects, SaveContext ctx)
+        {
+            var file = new JsonObject
             {
-                ["Position"] = WriteVector3(go.Transform.LocalPosition),
-                ["Rotation"] = WriteVector3(QuaternionToEulerDegrees(go.Transform.LocalRotation)),
-                ["Scale"] = WriteVector3(go.Transform.LocalScale),
-                ["Components"] = WriteComponents(go),
-                ["Children"] = WriteChildren(go)
+                ["FormatVersion"] = FormatVersion,
+                ["Type"] = type,
+                ["Name"] = name,
+                ["UUID"] = uuid
             };
+
+            if (ctx.Bundles.Count > 0)
+            {
+                var used = new JsonArray();
+                foreach (var b in ctx.Bundles)
+                    used.Add(new JsonObject { ["UUID"] = b.UUID, ["Name"] = b.Name });
+                file["UsedAssets"] = used;
+            }
+
+            file["Objects"] = objects;
+
+            var sb = new StringBuilder(4096);
+            Format(file, sb, 0);
+            sb.Append('\n');
+            return sb.ToString();
+        }
+
+        private static JsonObject WriteGameObject(GameObject go, SaveContext ctx)
+        {
+            // Algorithm: depth-first traversal (pre-order)
+            var o = new JsonObject
+            {
+                ["UUID"] = GetUUID(go),
+                ["Name"] = go.Name
+            };
+
+            Vector3 pos = go.Transform.LocalPosition;
+            if (pos != Vector3.Zero) o["Position"] = WriteVector3(pos);
+
+            Vector3 rot = QuaternionToEulerDegrees(go.Transform.LocalRotation);
+            if (MathF.Abs(rot.X) > 1e-4f || MathF.Abs(rot.Y) > 1e-4f || MathF.Abs(rot.Z) > 1e-4f)
+                o["Rotation"] = WriteVector3(rot);
+
+            Vector3 scl = go.Transform.LocalScale;
+            if (scl != Vector3.One) o["Scale"] = WriteVector3(scl);
+
+            var components = new JsonArray();
+            foreach (var component in go.GetComponents<BaseComponent>())
+            {
+                if (component is Transform) continue;
+                components.Add(WriteComponent(component, ctx));
+            }
+            if (components.Count > 0) o["Components"] = components;
+
+            var children = new JsonArray();
+            foreach (var child in go.Children)
+                children.Add(WriteGameObject(child, ctx));
+            if (children.Count > 0) o["Children"] = children;
+
+            return o;
         }
 
         private static JsonArray WriteVector3(Vector3 v) => new JsonArray(v.X, v.Y, v.Z);
@@ -228,42 +453,58 @@ namespace Gears.World
                 MathHelper.RadiansToDegrees(rad.Z));
         }
 
-        private static JsonObject WriteComponents(GameObject go)
+        private static object? GetDefault(Type type, SaveContext ctx)
         {
-            var components = new JsonObject();
+            if (ctx.Defaults.TryGetValue(type, out var d)) return d;
 
-            foreach (var component in go.GetComponents<BaseComponent>())
-            {
-                if (component is Transform) continue;
-                components[component.GetType().Name] = WriteComponent(component);
-            }
+            try { d = Activator.CreateInstance(type); }
+            catch (Exception) { d = null; }
 
-            return components;
+            ctx.Defaults[type] = d;
+            return d;
         }
 
-        private static JsonObject WriteComponent(BaseComponent component)
+        private static JsonObject WriteComponent(BaseComponent component, SaveContext ctx)
         {
             var type = component.GetType();
-            var obj = new JsonObject();
+            var obj = new JsonObject { ["Type"] = type.Name };
+            object? def = GetDefault(type, ctx);
 
             foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
-                if (!prop.CanRead || !prop.CanWrite) continue;
-                obj[prop.Name] = WriteValue(prop.GetValue(component), prop.PropertyType);
+                if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length != 0) continue;
+
+                object? value = prop.GetValue(component);
+                if (def != null && Equals(value, prop.GetValue(def))) continue;
+
+                WriteMember(obj, prop.Name, value, prop.PropertyType, ctx);
             }
 
             foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
-                obj[field.Name] = WriteValue(field.GetValue(component), field.FieldType);
+                object? value = field.GetValue(component);
+                if (def != null && Equals(value, field.GetValue(def))) continue;
+
+                WriteMember(obj, field.Name, value, field.FieldType, ctx);
             }
 
             return obj;
         }
 
-        private static JsonNode? WriteValue(object? value, Type type)
+        private static void WriteMember(JsonObject obj, string name, object? value, Type type, SaveContext ctx)
         {
-            if (value == null) return null;
+            if (value == null)
+            {
+                obj[name] = null;
+                return;
+            }
 
+            JsonNode? node = WriteValue(value, type, ctx);
+            if (node != null) obj[name] = node;
+        }
+
+        private static JsonNode? WriteValue(object value, Type type, SaveContext ctx)
+        {
             if (type == typeof(string)) return JsonValue.Create((string)value);
             if (type == typeof(bool)) return JsonValue.Create((bool)value);
             if (type == typeof(int)) return JsonValue.Create((int)value);
@@ -271,25 +512,97 @@ namespace Gears.World
             if (type == typeof(double)) return JsonValue.Create((double)value);
             if (type.IsEnum) return JsonValue.Create((int)value);
 
-            if (type == typeof(Vector2)) { var v = (Vector2)value; return new JsonObject { ["X"] = v.X, ["Y"] = v.Y }; }
-            if (type == typeof(Vector3)) { var v = (Vector3)value; return new JsonObject { ["X"] = v.X, ["Y"] = v.Y, ["Z"] = v.Z }; }
-            if (type == typeof(Vector2i)) { var v = (Vector2i)value; return new JsonObject { ["X"] = v.X, ["Y"] = v.Y }; }
-            if (type == typeof(Color4)) { var c = (Color4)value; return new JsonObject { ["R"] = c.R, ["G"] = c.G, ["B"] = c.B, ["A"] = c.A }; }
+            if (type == typeof(Vector2)) { var v = (Vector2)value; return new JsonArray(v.X, v.Y); }
+            if (type == typeof(Vector3)) { var v = (Vector3)value; return new JsonArray(v.X, v.Y, v.Z); }
+            if (type == typeof(Vector4)) { var v = (Vector4)value; return new JsonArray(v.X, v.Y, v.Z, v.W); }
+            if (type == typeof(Vector2i)) { var v = (Vector2i)value; return new JsonArray(v.X, v.Y); }
+            if (type == typeof(Color4)) { var c = (Color4)value; return new JsonArray(c.R, c.G, c.B, c.A); }
 
-            if (type == typeof(Mesh)) return ((Mesh)value).Name;
-            if (type == typeof(Texture)) return ((Texture)value).Name;
-            if (type == typeof(Material)) return ((Material)value).Name;
+            if (type == typeof(Mesh)) { var a = (Mesh)value; return WriteAssetRef(a.UUID, a.Name, ctx); }
+            if (type == typeof(Texture)) { var a = (Texture)value; return WriteAssetRef(a.UUID, a.Name, ctx); }
+            if (type == typeof(Material)) { var a = (Material)value; return WriteAssetRef(a.UUID, a.Name, ctx); }
 
             Logger.Instance.LogWarning($"Scene save: no writer for type '{type.Name}', field dropped.");
             return null;
         }
 
-        private static JsonObject WriteChildren(GameObject go)
+        // The engine keeps only the int UUID (Guid.GetHashCode()). Search the loaded
+        // bundles for the GUID that gives this int. If none gives it (for example
+        // an asset made by code), write the name. The loader accepts both.
+        private static JsonNode WriteAssetRef(int uuid, string name, SaveContext ctx)
         {
-            var children = new JsonObject();
-            foreach (var child in go.Children)
-                children[child.Name] = WriteGameObject(child);
-            return children;
+            foreach (var bundle in Game.Bundles)
+            {
+                for (int i = 0; i < bundle.AssetUUIDs.Count; i++)
+                {
+                    if (!Guid.TryParse(bundle.AssetUUIDs[i], out Guid g) || g.GetHashCode() != uuid) continue;
+
+                    if (!ctx.Bundles.Contains(bundle)) ctx.Bundles.Add(bundle);
+                    return JsonValue.Create(g.ToString())!;
+                }
+            }
+
+            Logger.Instance.LogWarning($"Scene save: asset '{name}' is in no loaded bundle, saved by name.");
+            return JsonValue.Create(name)!;
+        }
+
+        // Writes indented JSON. An array that holds only plain values stays on one line.
+        private static void Format(JsonNode? node, StringBuilder sb, int depth)
+        {
+            if (node is JsonObject obj)
+            {
+                if (obj.Count == 0) { sb.Append("{}"); return; }
+
+                sb.Append("{\n");
+                int i = 0;
+
+                foreach (var kv in obj)
+                {
+                    sb.Append(' ', (depth + 1) * 2).Append('"').Append(kv.Key).Append("\": ");
+                    Format(kv.Value, sb, depth + 1);
+                    if (++i < obj.Count) sb.Append(',');
+                    sb.Append('\n');
+                }
+
+                sb.Append(' ', depth * 2).Append('}');
+            }
+            else if (node is JsonArray arr)
+            {
+                if (arr.Count == 0) { sb.Append("[]"); return; }
+
+                bool flat = true;
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    if (arr[i] is JsonObject || arr[i] is JsonArray) { flat = false; break; }
+                }
+
+                if (flat)
+                {
+                    sb.Append('[');
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(arr[i] == null ? "null" : arr[i]!.ToJsonString(LeafOptions));
+                    }
+                    sb.Append(']');
+                }
+                else
+                {
+                    sb.Append("[\n");
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        sb.Append(' ', (depth + 1) * 2);
+                        Format(arr[i], sb, depth + 1);
+                        if (i < arr.Count - 1) sb.Append(',');
+                        sb.Append('\n');
+                    }
+                    sb.Append(' ', depth * 2).Append(']');
+                }
+            }
+            else
+            {
+                sb.Append(node == null ? "null" : node.ToJsonString(LeafOptions));
+            }
         }
     }
 }

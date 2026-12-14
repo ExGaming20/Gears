@@ -13,6 +13,11 @@ namespace Gears.Graphics
         private int _programID;                                      // Made mutable for reloading
         private readonly Dictionary<string, int> _uniformLocationCache = new();
         private readonly HashSet<string> _warnedUniforms = new();
+        private ShaderUniformLayout? _uniformLayout;
+
+        // Only ShaderProgram calls GL.UseProgram, so this cache is safe and removes the redundant
+        // program bind that used to happen for every single uniform upload.
+        private static int _currentProgram;
 
         // Stored original constructor arguments for reloading
         private readonly string? _originalVertexPath;
@@ -26,7 +31,7 @@ namespace Gears.Graphics
 
         public ShaderProgram(string? vertexPath = null, string? fragmentPath = null,
                              string? geometryPath = null, string? computePath = null,
-                             bool? missing = false)
+                             bool? missing = false, ShaderUniformLayout? uniformLayout = null)
         {
             // Store original paths for later reloading
             _originalVertexPath = vertexPath;
@@ -35,11 +40,17 @@ namespace Gears.Graphics
             _originalComputePath = computePath;
             _missingFallback = missing;
 
+            // Prefer the Shader asset's precomputed list; otherwise merge the raw stage metadata
+            // (engine-internal shaders and loose .nlsf files use this path).
+            _uniformLayout = uniformLayout ??
+                Gears.AssetBundleLoader.MergeRawShaderLayouts(vertexPath, geometryPath, fragmentPath, computePath);
+
             // Load and compile the shader program
             var (vertexSource, fragmentSource, geometrySource, computeSource) =
                 LoadShaderSources(vertexPath, fragmentPath, geometryPath, computePath, missing);
 
             _programID = CreateAndLinkProgram(vertexSource, fragmentSource, geometrySource, computeSource);
+            ResolveUniformLocations();
         }
 
         // Public Reload method
@@ -56,12 +67,16 @@ namespace Gears.Graphics
             if (newProgramID != 0)
             {
                 // Success: replace old program with new one
+                if (_currentProgram == _programID)
+                    _currentProgram = 0;
+
                 GL.DeleteProgram(_programID);
                 _programID = newProgramID;
 
-                // Clear caches because uniform locations have changed
-                _uniformLocationCache.Clear();
+                // Clear caches because uniform locations have changed, then re-resolve them
+                // against the freshly linked program.
                 _warnedUniforms.Clear();
+                ResolveUniformLocations();
             }
             else
             {
@@ -275,12 +290,91 @@ namespace Gears.Graphics
             return string.Join("\n", finalLines).Trim();
         }
 
-        public void UseProgram() => GL.UseProgram(_programID);
+        public ShaderUniformLayout? UniformLayout => _uniformLayout;
 
-        public void DeleteProgram() => GL.DeleteProgram(_programID);
+        public void UseProgram()
+        {
+            if (_currentProgram == _programID)
+                return;
+
+            GL.UseProgram(_programID);
+            _currentProgram = _programID;
+        }
+
+        public void DeleteProgram()
+        {
+            if (_programID == 0)
+                return;
+
+            if (_currentProgram == _programID)
+                _currentProgram = 0;
+
+            GL.DeleteProgram(_programID);
+            _programID = 0;
+        }
+
+        public bool IsUniformActive(string uniformName)
+        {
+            return _uniformLocationCache.TryGetValue(uniformName, out int location) && location >= 0;
+        }
+
+        private void ResolveUniformLocations()
+        {
+            _uniformLocationCache.Clear();
+
+            if (_programID == 0 || _uniformLayout == null)
+                return;
+
+            int inactiveCount = 0;
+
+            foreach (ShaderUniformInfo uniform in _uniformLayout.Uniforms)
+            {
+                // Explicit layout(location) values are already final. Everything else is queried
+                // exactly once, here, instead of lazily during the first draw call.
+                int location = uniform.DeclaredLocation;
+                if (location < 0)
+                    location = GL.GetUniformLocation(_programID, uniform.Name);
+
+                // Unknown-size arrays are kept as one entry by the bundle maker.
+                if (location < 0 && uniform.IsArray)
+                    location = GL.GetUniformLocation(_programID, uniform.Name + "[0]");
+
+                _uniformLocationCache[uniform.Name] = location;
+
+                if (location < 0)
+                    inactiveCount++;
+            }
+
+            if (inactiveCount > 0 && inactiveCount == _uniformLayout.Count)
+            {
+                Logger.Instance.LogWarning(
+                    $"Shader program {_programID}: none of the {inactiveCount} uniforms in its metadata are active; the metadata may be stale.");
+            }
+        }
 
         public void SetUniform(string uniformName, object value)
         {
+            if (_programID == 0)
+                return;
+
+            if (_uniformLayout != null)
+            {
+                if (!_uniformLayout.TryGet(uniformName, out ShaderUniformInfo uniform))
+                {
+                    if (_warnedUniforms.Add(uniformName))
+                        Logger.Instance.LogWarning($"Uniform '{uniformName}' is not declared in the shader's uniform metadata.");
+                    return;
+                }
+
+                if (!_uniformLocationCache.TryGetValue(uniformName, out int metadataLocation) || metadataLocation < 0)
+                    return;
+
+                UseProgram();
+                SetUniformTyped(uniform, metadataLocation, value);
+                return;
+            }
+
+            // No precomputed metadata: fall back to the original GL query + runtime type dispatch.
             if (!_uniformLocationCache.TryGetValue(uniformName, out int location))
             {
                 location = GL.GetUniformLocation(_programID, uniformName);
@@ -294,8 +388,109 @@ namespace Gears.Graphics
                 return;
             }
 
-            UseProgram();
+            if (value == null)
+            {
+                Logger.Instance.LogError($"Uniform '{uniformName}' was given a null value.");
+                return;
+            }
 
+            UseProgram();
+            SetUniformByRuntimeType(location, value);
+        }
+
+        private void SetUniformTyped(ShaderUniformInfo uniform, int location, object value)
+        {
+            if (value == null)
+            {
+                TypeMismatch(uniform, null);
+                return;
+            }
+
+            switch (uniform.Type)
+            {
+                case ShaderUniformType.Float:
+                    if (value is float f) GL.Uniform1(location, f);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Double:
+                    if (value is double d) GL.Uniform1(location, d);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Int:
+                case ShaderUniformType.Sampler:
+                case ShaderUniformType.Image:
+                case ShaderUniformType.AtomicUInt:
+                    if (value is int i) GL.Uniform1(location, i);
+                    else if (value is bool b) GL.Uniform1(location, b ? 1 : 0);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.UInt:
+                    if (value is uint ui) GL.Uniform1(location, ui);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Bool:
+                    if (value is bool boolValue) GL.Uniform1(location, boolValue ? 1 : 0);
+                    else if (value is int intValue) GL.Uniform1(location, intValue != 0 ? 1 : 0);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Vec2:
+                    if (value is Vector2 v2) GL.Uniform2(location, v2);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Vec3:
+                    if (value is Vector3 v3) GL.Uniform3(location, v3);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Vec4:
+                    if (value is Vector4 v4) GL.Uniform4(location, v4);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.IntVec2:
+                    if (value is Vector2i iv2) GL.Uniform2(location, iv2.X, iv2.Y);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.IntVec3:
+                    if (value is Vector3i iv3) GL.Uniform3(location, iv3.X, iv3.Y, iv3.Z);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.IntVec4:
+                    if (value is Vector4i iv4) GL.Uniform4(location, iv4.X, iv4.Y, iv4.Z, iv4.W);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Mat2:
+                    if (value is Matrix2 m2) GL.UniformMatrix2(location, false, ref m2);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Mat3:
+                    if (value is Matrix3 m3) GL.UniformMatrix3(location, false, ref m3);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.Mat4:
+                    if (value is Matrix4 m4) GL.UniformMatrix4(location, false, ref m4);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                default:
+                    SetUniformByRuntimeType(location, value);
+                    break;
+            }
+        }
+
+        private void SetUniformByRuntimeType(int location, object value)
+        {
             switch (value)
             {
                 case bool b: GL.Uniform1(location, b ? 1 : 0); break;
@@ -308,6 +503,16 @@ namespace Gears.Graphics
                 default:
                     Logger.Instance.LogError($"Unsupported uniform type: {value.GetType()}"); break;
             }
+        }
+
+        private void TypeMismatch(ShaderUniformInfo uniform, object? value)
+        {
+            string key = uniform.Name + ":type";
+            if (!_warnedUniforms.Add(key))
+                return;
+
+            string actual = value?.GetType().Name ?? "null";
+            Logger.Instance.LogError($"Uniform '{uniform.Name}' expects {uniform.GlslType} but was given {actual}.");
         }
 
         private static string FilterToAscii(string input, string shaderName)

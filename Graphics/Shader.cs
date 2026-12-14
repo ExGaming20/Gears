@@ -44,6 +44,20 @@ namespace Gears.Graphics
             shader.SetUniform(uniformName, value);
         }
 
+        public ShaderUniformLayout? UniformLayout => shader.UniformLayout;
+
+        public bool HasUniform(string uniformName) => UniformNameSet.Contains(uniformName);
+
+        /// <summary>Sets the uniform only when the shader actually exposes it.</summary>
+        public bool SetUniformIfPresent(string uniformName, object value)
+        {
+            if (!UniformNameSet.Contains(uniformName))
+                return false;
+
+            shader.SetUniform(uniformName, value);
+            return true;
+        }
+
         public void ReloadShader()
         {
             shader.Reload();
@@ -58,6 +72,28 @@ namespace Gears.Graphics
             {
                 Logger.Instance.LogError("Shader program is not valid. Cannot refresh uniforms.", nameof(RefreshUniforms));
                 return;
+            }
+
+            // Precomputed metadata gives us the uniform interface without asking the driver to
+            // enumerate it. Only names whose location actually resolved are treated as active.
+            if (shader.UniformLayout is { Count: > 0 } layout)
+            {
+                bool anyActive = false;
+
+                foreach (ShaderUniformInfo uniform in layout.Uniforms)
+                {
+                    if (!shader.IsUniformActive(uniform.Name))
+                        continue;
+
+                    UniformNameSet.Add(uniform.Name);
+                    anyActive = true;
+                }
+
+                if (anyActive)
+                    return;
+
+                Logger.Instance.LogWarning(
+                    $"Shader '{Name}': none of its {layout.Count} metadata uniforms are active; falling back to GL reflection.");
             }
 
             GL.GetProgram(shader.ProgramID, GetProgramParameterName.ActiveUniforms, out int uniformCount);

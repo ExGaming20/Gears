@@ -46,7 +46,7 @@ namespace Gears.Graphics
         public void Draw(Shader shader, int textureUnit = 0)
         {
             shader.UseShader();
-            shader.SetUniform("screenTexture", textureUnit);
+            shader.SetUniformIfPresent("screenTexture", textureUnit);
 
             GL.BindVertexArray(_vao);
             GL.DrawArrays(PrimitiveType.Triangles, 0, 6);

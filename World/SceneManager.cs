@@ -110,5 +110,29 @@ namespace Gears.World
         }
 
         public static bool IsLoaded(string name) => FindLoadedScene(name) != null;
+
+        public static void AttachSceneToGameobject(string scene, GameObject gameObject)
+        {
+            if (string.IsNullOrEmpty(scene))
+                throw new ArgumentException("Scene name cannot be empty.", nameof(scene));
+            ArgumentNullException.ThrowIfNull(gameObject);
+
+            if (!_registry.TryGetValue(scene, out var factory))
+                throw new InvalidOperationException($"No scene registered under name '{scene}'. Call SceneManager.Register first.");
+
+            if (gameObject.IsDestroyed)
+                throw new InvalidOperationException("Cannot attach a scene to a destroyed GameObject.");
+
+            Scene source = factory();
+            source.OnLoad();
+
+            foreach (var root in source.TakeRootObjects())
+            {
+                SceneSerializer.RegenerateUUIDs(root);
+                root.SetParent(gameObject);
+            }
+
+            source.OnUnload();
+        }
     }
 }

@@ -202,6 +202,15 @@ namespace Gears.World
             obj.Destroy();
         }
 
+        internal List<GameObject> TakeRootObjects()
+        {
+            FlushPendingChanges();
+
+            var roots = new List<GameObject>(_rootObjects);
+            _rootObjects.Clear();
+            return roots;
+        }
+
         public GameObject? Find(string name)
         {
             foreach (var obj in _rootObjects)

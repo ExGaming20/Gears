@@ -135,8 +135,8 @@ namespace Gears.Graphics
             GL.ColorMask(false, false, false, false);
 
             _depthPrepassShader.UseShader();
-            _depthPrepassShader.SetUniform("view", view);
-            _depthPrepassShader.SetUniform("projection", projection);
+            _depthPrepassShader.SetUniformIfPresent("view", view);
+            _depthPrepassShader.SetUniformIfPresent("projection", projection);
 
             Frustum frustum = Frustum.FromViewProjection(view * projection);
 
@@ -178,15 +178,15 @@ namespace Gears.Graphics
 
             GL.ActiveTexture(TextureUnit.Texture0);
             GL.BindTexture(TextureTarget.Texture2D, _depthTexture.Handle);
-            _lightCullingShader.SetUniform("depthTexture", 0);
+            _lightCullingShader.SetUniformIfPresent("depthTexture", 0);
 
-            _lightCullingShader.SetUniform("view", view);
-            _lightCullingShader.SetUniform("invProjection", invProjection);
-            _lightCullingShader.SetUniform("screenSizeF", new Vector2(_screenSize.X, _screenSize.Y));
-            _lightCullingShader.SetUniform("tileCountF", new Vector2(TileCountX, TileCountY));
-            _lightCullingShader.SetUniform("lightCount", lightCount);
-            _lightCullingShader.SetUniform("nearPlane", nearPlane);
-            _lightCullingShader.SetUniform("farPlane", farPlane);
+            _lightCullingShader.SetUniformIfPresent("view", view);
+            _lightCullingShader.SetUniformIfPresent("invProjection", invProjection);
+            _lightCullingShader.SetUniformIfPresent("screenSizeF", new Vector2(_screenSize.X, _screenSize.Y));
+            _lightCullingShader.SetUniformIfPresent("tileCountF", new Vector2(TileCountX, TileCountY));
+            _lightCullingShader.SetUniformIfPresent("lightCount", lightCount);
+            _lightCullingShader.SetUniformIfPresent("nearPlane", nearPlane);
+            _lightCullingShader.SetUniformIfPresent("farPlane", farPlane);
 
             GL.DispatchCompute(TileCountX, TileCountY, 1);
             GL.MemoryBarrier(MemoryBarrierFlags.ShaderStorageBarrierBit);

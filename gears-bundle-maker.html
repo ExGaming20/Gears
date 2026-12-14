@@ -4441,21 +4441,22 @@ void main(){
         }
         function sceneTree(j) {
             const root = el('div', { class: 'tree' });
-            const walk = (obj, parent) => {
-                for (const name of Object.keys(obj)) {
-                    const n = obj[name],
-                        row = el('div', { class: 'nn' }, icon('Scene'), ' ', name);
-                    if (isObj(n) && isObj(n.Components))
-                        for (const c of Object.keys(n.Components)) row.append(el('span', { class: 'chip', text: c }));
+            const walk = (list, parent) => {
+                for (const n of list) {
+                    if (!isObj(n)) continue;
+                    const row = el('div', { class: 'nn' }, icon('Scene'), ' ', typeof n.Name === 'string' ? n.Name : '(no name)');
+                    if (Array.isArray(n.Components))
+                        for (const c of n.Components)
+                            if (isObj(c)) row.append(el('span', { class: 'chip', text: typeof c.Type === 'string' ? c.Type : '?' }));
                     parent.append(row);
-                    if (isObj(n) && isObj(n.Children) && Object.keys(n.Children).length) {
+                    if (Array.isArray(n.Children) && n.Children.length) {
                         const box = el('div', { class: 'node' });
                         parent.append(box);
                         walk(n.Children, box);
                     }
                 }
             };
-            walk(j.Root, root);
+            walk(j.Objects, root);
             return root;
         }
         function stageBox(label, name, type) {
@@ -6876,6 +6877,70 @@ void main(){
             }
         });
 
+        // Scene and Prefab files have the same layout. Only the Type field and the starter differ.
+        function sceneFileView(missingText) {
+            return {
+                kind: 'dom',
+                render(container, asset) {
+                    let parsed = null;
+                    try {
+                        parsed = JSON.parse(asset.text || '');
+                    } catch (error) {
+                        container.append(el('div', { class: 'note err', text: 'Invalid JSON: ' + error.message }));
+                    }
+                    if (parsed && Array.isArray(parsed.Objects)) container.append(sceneTree(parsed));
+                    else if (parsed)
+                        container.append(el('div', { class: 'note warn', text: isObj(parsed.Root) ? 'This file uses the old format ("Root"). It needs "Objects".' : missingText }));
+                    container.append(el('div', { style: 'height:18px' }), codeView(asset.text || '', 'json'));
+                }
+            };
+        }
+        function sceneFileProblems(expectedType) {
+            return function (asset, report) {
+                let parsed;
+                try {
+                    parsed = JSON.parse(asset.text || '');
+                } catch (error) {
+                    report('err', 'Invalid JSON: ' + error.message);
+                    return;
+                }
+                if (!isObj(parsed)) {
+                    report('warn', 'The file is not a JSON object.');
+                    return;
+                }
+                if (isObj(parsed.Root) && !Array.isArray(parsed.Objects)) {
+                    report('warn', 'The file uses the old format ("Root"). It needs "Objects".');
+                    return;
+                }
+                if (!Array.isArray(parsed.Objects)) {
+                    report('warn', 'The file has no "Objects" array.');
+                    return;
+                }
+                if (parsed.FormatVersion !== 1) report('warn', 'FormatVersion should be 1.');
+                if (parsed.Type !== expectedType) report('warn', 'Type should be "' + expectedType + '".');
+                if (expectedType === 'Prefab' && !parsed.Objects.length) report('warn', 'The prefab has no objects.');
+                const seen = new Set();
+                const check = (list, path) => {
+                    for (const n of list) {
+                        if (!isObj(n)) {
+                            report('warn', path + ': an object entry is not a JSON object.');
+                            continue;
+                        }
+                        const where = path + '/' + (typeof n.Name === 'string' ? n.Name : '(no name)');
+                        if (typeof n.Name !== 'string') report('warn', where + ' has no Name.');
+                        if (typeof n.UUID !== 'string') report('warn', where + ' has no UUID.');
+                        else if (seen.has(n.UUID)) report('warn', where + ' has a UUID that another object already uses.');
+                        else seen.add(n.UUID);
+                        if (Array.isArray(n.Components))
+                            for (const c of n.Components)
+                                if (!isObj(c) || typeof c.Type !== 'string') report('warn', where + ' has a component without a Type.');
+                        if (Array.isArray(n.Children)) check(n.Children, where);
+                    }
+                };
+                check(parsed.Objects, '');
+            };
+        }
+
         registerAssetType({
             id: 'Scene',
             jsonText: true,
@@ -6886,32 +6951,29 @@ void main(){
                 '<circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M8 5.4 4 10.2M8 5.4l4 4.8" stroke="currentColor" stroke-width="1.3" fill="none"/>',
             extensions: ['json'],
             format: 'text',
-            starter: () => json({ Name: 'New scene', Root: {} }),
+            starter: () => json({ FormatVersion: 1, Type: 'Scene', Name: 'New scene', UUID: uuid4(), Objects: [] }),
             editorTitle: 'Scene JSON',
             editorLanguage: 'json',
-            view: {
-                kind: 'dom',
-                render(container, asset) {
-                    let parsed = null;
-                    try {
-                        parsed = JSON.parse(asset.text || '');
-                    } catch (error) {
-                        container.append(el('div', { class: 'note err', text: 'Invalid JSON: ' + error.message }));
-                    }
-                    if (parsed && isObj(parsed.Root)) container.append(sceneTree(parsed));
-                    else if (parsed)
-                        container.append(el('div', { class: 'note warn', text: 'No "Root" object in this scene.' }));
-                    container.append(el('div', { style: 'height:18px' }), codeView(asset.text || '', 'json'));
-                }
-            },
-            problems(asset, report) {
-                try {
-                    const parsed = JSON.parse(asset.text || '');
-                    if (!isObj(parsed) || !isObj(parsed.Root)) report('warn', 'The scene has no "Root" object.');
-                } catch (error) {
-                    report('err', 'Invalid JSON: ' + error.message);
-                }
-            }
+            view: sceneFileView('No "Objects" array in this scene.'),
+            problems: sceneFileProblems('Scene')
+        });
+
+        registerAssetType({
+            id: 'Prefab',
+            jsonText: true,
+            label: 'Prefab',
+            folder: 'Prefabs',
+            icon:
+                '<path d="M8 2 13 4.8v6.4L8 14 3 11.2V4.8z" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/>' +
+                '<path d="M3 4.8 8 7.6l5-2.8M8 7.6V14" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/>',
+            extensions: ['json'],
+            format: 'text',
+            starter: () =>
+                json({ FormatVersion: 1, Type: 'Prefab', Name: 'New prefab', UUID: uuid4(), Objects: [{ UUID: uuid4(), Name: 'New prefab' }] }),
+            editorTitle: 'Prefab JSON',
+            editorLanguage: 'json',
+            view: sceneFileView('No "Objects" array in this prefab.'),
+            problems: sceneFileProblems('Prefab')
         });
 
         registerAssetType({

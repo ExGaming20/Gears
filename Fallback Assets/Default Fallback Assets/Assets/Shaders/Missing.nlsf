@@ -1,10 +1,1 @@
-{
-  "Name": "Missing",
-  "DrawableShader": true,
-  "SubShaders": [
-    {
-      "Vertex": "MissingVertex",
-      "Fragment": "MissingFragment"
-    }
-  ]
-}
+{"Name":"Missing","DrawableShader":true,"SubShaders":[{"Vertex":"MissingVertex","Fragment":"MissingFragment"}]}

@@ -533,8 +533,7 @@ namespace Gears
 
                 GL.DepthMask(req.material.ZWrite);
 
-                if (shader.UniformNameSet.Contains("tileCountXF"))
-                    shader.SetUniform("tileCountXF", (float)_forwardPlus.TileCountX);
+                shader.SetUniformIfPresent("tileCountXF", (float)_forwardPlus.TileCountX);
 
                 drawMesh.Draw(
                     shader,

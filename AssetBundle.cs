@@ -42,6 +42,10 @@ namespace Gears
 
         public static readonly Dictionary<string, string> LoadedRawShaders = new();
 
+        // Uniform interface precomputed in each RawShader asset's .nlam. Used for engine-internal
+        // shaders and as the fallback when a Shader asset has no merged uniform list.
+        public static readonly Dictionary<string, ShaderUniformLayout> RawShaderLayouts = new();
+
         internal sealed class BundleMeta
         {
             public string? Name { get; set; }
@@ -58,6 +62,11 @@ namespace Gears
             public string? Location { get; set; }
             public string? UUID { get; set; }
             public string? Name { get; set; }
+
+            // Parsed out of the .nlam Extra array while the JsonDocument is alive. Never
+            // serialized; the raw JsonElement is not kept because its document is disposed.
+            [JsonIgnore]
+            public List<ShaderUniformInfo>? Uniforms { get; set; }
         }
 
         private static readonly JsonSerializerOptions ReadOptions = new()
@@ -97,11 +106,18 @@ namespace Gears
             foreach (string metaFile in Directory.GetFiles(metadataRoot, "*.nlam", SearchOption.AllDirectories))
             {
                 AssetMeta? meta;
+                string json = File.ReadAllText(metaFile);
                 try
                 {
                     meta = JsonSerializer.Deserialize(
-    File.ReadAllText(metaFile),
+    json,
     AssetBundleJsonContext.Default.AssetMeta);
+
+                    if (meta?.Type is "Shader" or "RawShader")
+                    {
+                        using JsonDocument doc = JsonDocument.Parse(json);
+                        meta.Uniforms = ParseUniforms(doc.RootElement);
+                    }
                 }
                 catch (JsonException e)
                 {
@@ -141,8 +157,9 @@ namespace Gears
             "Material" => 3,
             "Model" => 4,
             "Scene" => 5,
-            "Component" => 6,
-            _ => 7
+            "Prefab" => 6,
+            "Component" => 7,
+            _ => 8
         };
 
         private static string ResolveBundleRoot(string pathOrName)
@@ -212,7 +229,7 @@ namespace Gears
                         Logger.Instance.LogWarning($"Bundle '{bundle.Name}': shader '{name}' missing at '{assetPath}', skipped.");
                         break;
                     }
-                    AssetLoader.LoadShader(name, assetPath, uuid, rawShaders);
+                    AssetLoader.LoadShader(name, assetPath, uuid, rawShaders, BuildUniformLayout(meta));
                     break;
 
                 case "Material":
@@ -230,8 +247,19 @@ namespace Gears
                         Logger.Instance.LogWarning($"Bundle '{bundle.Name}': scene '{name}' missing at '{assetPath}', skipped.");
                         break;
                     }
-                    Scene parsedScene = SceneSerializer.Load(File.ReadAllText(assetPath), name);
-                    SceneManager.Register(name, () => parsedScene); // keyed by Name, matching how Game.cs registers/loads scenes
+                    // The file text stays in memory and each load parses it again. A scene or prefab
+                    // file can then be loaded or attached many times, each time with new objects.
+                    string sceneJson = File.ReadAllText(assetPath);
+                    SceneManager.Register(name, () => SceneSerializer.Load(sceneJson, name)); // keyed by Name, matching how Game.cs registers/loads scenes
+                    break;
+
+                case "Prefab":
+                    if (!File.Exists(assetPath))
+                    {
+                        Logger.Instance.LogWarning($"Bundle '{bundle.Name}': prefab '{name}' missing at '{assetPath}', skipped.");
+                        break;
+                    }
+                    SceneSerializer.RegisterPrefab(name, File.ReadAllText(assetPath)); // keyed by Name, used by SceneSerializer.InstantiatePrefab
                     break;
 
                 case "Component":
@@ -247,6 +275,10 @@ namespace Gears
                         string fullPath = Path.GetFullPath(assetPath);
                         rawShaders[name] = fullPath; // used by the Shader entries that load after this
                         LoadedRawShaders[name] = fullPath; // global lookup for ShaderProgram
+
+                        ShaderUniformLayout? layout = BuildUniformLayout(meta);
+                        if (layout != null)
+                            RawShaderLayouts[name] = layout;
                     }
                     break;
 
@@ -254,6 +286,100 @@ namespace Gears
                     Logger.Instance.LogWarning($"Bundle '{bundle.Name}': unknown asset type '{meta.Type}' for '{name}', skipped.");
                     break;
             }
+        }
+
+        /// <summary>
+        /// Reads the bundle maker's Extra[Key="uniforms"] array. Called while the .nlam JsonDocument
+        /// is still open, so no JsonElement is retained past the document's lifetime.
+        /// </summary>
+        private static List<ShaderUniformInfo>? ParseUniforms(JsonElement root)
+        {
+            if (!root.TryGetProperty("Extra", out JsonElement extra) || extra.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (JsonElement entry in extra.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                if (!entry.TryGetProperty("Key", out JsonElement keyElement) ||
+                    keyElement.ValueKind != JsonValueKind.String ||
+                    !string.Equals(keyElement.GetString(), "uniforms", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!entry.TryGetProperty("Value", out JsonElement value) || value.ValueKind != JsonValueKind.Array)
+                    return null;
+
+                var uniforms = new List<ShaderUniformInfo>();
+
+                foreach (JsonElement uniform in value.EnumerateArray())
+                {
+                    if (uniform.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    string? name = GetStringProperty(uniform, "name");
+                    string? type = GetStringProperty(uniform, "type");
+
+                    if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(type))
+                        continue;
+
+                    uniforms.Add(new ShaderUniformInfo(
+                        name,
+                        type,
+                        GetIntProperty(uniform, "location", -1),
+                        GetIntProperty(uniform, "binding", -1)));
+                }
+
+                return uniforms;
+            }
+
+            return null;
+        }
+
+        private static string? GetStringProperty(JsonElement element, string property)
+        {
+            return element.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+        }
+
+        private static int GetIntProperty(JsonElement element, string property, int fallback)
+        {
+            if (element.TryGetProperty(property, out JsonElement value) &&
+                value.ValueKind == JsonValueKind.Number &&
+                value.TryGetInt32(out int number))
+                return number;
+
+            return fallback;
+        }
+
+        private static ShaderUniformLayout? BuildUniformLayout(AssetMeta meta)
+        {
+            return meta.Uniforms is { Count: > 0 } uniforms
+                ? new ShaderUniformLayout(uniforms)
+                : null;
+        }
+
+        /// <summary>
+        /// Merges the precomputed uniform lists of the raw shader stages a Shader program uses.
+        /// Names that are not loaded raw shader assets (or are already full paths) are ignored.
+        /// </summary>
+        public static ShaderUniformLayout? MergeRawShaderLayouts(params string?[] stageNames)
+        {
+            ShaderUniformLayout? merged = null;
+
+            foreach (string? stageName in stageNames)
+            {
+                if (string.IsNullOrEmpty(stageName) || Path.IsPathFullyQualified(stageName))
+                    continue;
+
+                if (!RawShaderLayouts.TryGetValue(stageName, out ShaderUniformLayout? layout))
+                    continue;
+
+                merged = ShaderUniformLayout.Merge(merged, layout);
+            }
+
+            return merged;
         }
 
         // -----------------------------------------------------------------
@@ -356,8 +482,8 @@ namespace Gears
                             break;
                         }
 
-                        material.Textures = Array.Empty<Material._TextureData>(); // releases every texture it retained
-                        material.ShaderUUID = 0;                                 // releases the shader it retained
+                        material.Textures = Array.Empty<Material._TextureData>();
+                        material.ShaderUUID = 0;
                         Game.Materials.Remove(material);
                         Game.MaterialByUUID.Remove(material.UUID);
                         break;
@@ -384,6 +510,10 @@ namespace Gears
                     if (SceneManager.IsLoaded(name))
                         Logger.Instance.LogWarning($"UnloadAssetBundle '{bundle.Name}': scene '{name}' is still loaded; dropping the registration but leaving it running.");
                     SceneManager.Unregister(name);
+                    break;
+
+                case "Prefab":
+                    SceneSerializer.UnregisterPrefab(name);
                     break;
 
                 case "Component":

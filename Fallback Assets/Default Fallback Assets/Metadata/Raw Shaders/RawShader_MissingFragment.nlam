@@ -1,6 +1,1 @@
-{
-  "Type": "RawShader",
-  "Location": "/Raw Shaders/MissingFragment.shader",
-  "UUID": "c1b41b72-40a3-4703-ae1e-44dffe1f972c",
-  "Name": "MissingFragment"
-}
+{"Type":"RawShader","Location":"/Raw Shaders/MissingFragment.shader","UUID":"c1b41b72-40a3-4703-ae1e-44dffe1f972c","Name":"MissingFragment","Extra":[{"Key":"uniforms","Value":[]},{"Key":"ins","Value":[{"type":"vec2","name":"vUV","location":-1},{"type":"vec3","name":"vNormal","location":-1}]},{"Key":"outs","Value":[{"type":"vec4","name":"FragColor","location":-1}]}]}

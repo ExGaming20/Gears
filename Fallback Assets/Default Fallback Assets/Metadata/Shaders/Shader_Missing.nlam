@@ -1,6 +1,1 @@
-{
-  "Type": "Shader",
-  "Location": "/Shaders/Missing.nlsf",
-  "UUID": "1318e863-9326-4142-b6dd-181812bce67c",
-  "Name": "Missing"
-}
+{"Type":"Shader","Location":"/Shaders/Missing.nlsf","UUID":"1318e863-9326-4142-b6dd-181812bce67c","Name":"Missing","Extra":[{"Key":"uniforms","Value":[{"type":"mat4","name":"model","location":-1},{"type":"mat4","name":"view","location":-1},{"type":"mat4","name":"projection","location":-1}]}]}

@@ -200,6 +200,7 @@ namespace Gears.Graphics
         /// <summary>Minimal position-only draw for the Forward+ depth pre-pass — no material, textures, or lighting, just depth.</summary>
         public void DrawDepthOnly(Shader shader, Matrix4 model)
         {
+            shader.UseShader();
             vao.Bind();
             shader.SetUniform("model", model);
             GL.DrawArrays(PrimitiveType.Triangles, 0, vertexCount);
@@ -208,13 +209,12 @@ namespace Gears.Graphics
 
         private static bool DoesUniformExist(Shader shader, string name)
         {
-            return shader.UniformNameSet.Contains(name);
+            return shader.HasUniform(name);
         }
 
         private void SetSafeUniform(Shader shader, string name, object value)
         {
-            if (DoesUniformExist(shader, name))
-                shader.SetUniform(name, value);
+            shader.SetUniformIfPresent(name, value);
         }
 
         public void Dispose()

@@ -208,8 +208,8 @@ namespace Gears.Graphics
             GL.Clear(ClearBufferMask.DepthBufferBit);
 
             _shadowDepthShader.UseShader();
-            _shadowDepthShader.SetUniform("view", view);
-            _shadowDepthShader.SetUniform("projection", proj);
+            _shadowDepthShader.SetUniformIfPresent("view", view);
+            _shadowDepthShader.SetUniformIfPresent("projection", proj);
 
             Frustum frustum = Frustum.FromViewProjection(view * proj);
 
@@ -231,8 +231,8 @@ namespace Gears.Graphics
             GL.Viewport(0, 0, _resCube, _resCube);
 
             _shadowCubeShader.UseShader();
-            _shadowCubeShader.SetUniform("lightPos", l.Position);
-            _shadowCubeShader.SetUniform("projection", proj);
+            _shadowCubeShader.SetUniformIfPresent("lightPos", l.Position);
+            _shadowCubeShader.SetUniformIfPresent("projection", proj);
 
             for (int face = 0; face < 6; face++)
             {
@@ -241,7 +241,7 @@ namespace Gears.Graphics
                 GL.Clear(ClearBufferMask.DepthBufferBit | ClearBufferMask.ColorBufferBit);
 
                 Matrix4 view = Matrix4.LookAt(l.Position, l.Position + Directions[face], UpVectors[face]);
-                _shadowCubeShader.SetUniform("view", view);
+                _shadowCubeShader.SetUniformIfPresent("view", view);
 
                 Frustum frustum = Frustum.FromViewProjection(view * proj);
 
