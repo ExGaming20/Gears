@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using OpenTK.Mathematics;
 using Gears.Graphics;
 using Gears.World.Components;
+using Gears.World.Components.AddonComponents;
 using Gears.Utilities;
 
 namespace Gears.World
@@ -20,35 +21,57 @@ namespace Gears.World
         public const string TypeScene = "Scene";
         public const string TypePrefab = "Prefab";
 
-        // Public so other systems (e.g. the asset bundle loader) can match a
-        // "Component" meta entry's Name to a real type without re-scanning
-        // assemblies themselves.
-        private static Dictionary<string, Type>? _componentTypes;
+        // Component scene data is read and written through reflection. NativeAOT trims
+        // constructors, properties and fields that are only reached that way, so a
+        // component type has to be registered with these members preserved.
+        private const DynamicallyAccessedMemberTypes ComponentMemberTypes =
+            DynamicallyAccessedMemberTypes.PublicParameterlessConstructor |
+            DynamicallyAccessedMemberTypes.PublicProperties |
+            DynamicallyAccessedMemberTypes.PublicFields;
 
-        public static Dictionary<string, Type> ComponentTypes
+        private sealed class ComponentRegistration
         {
-            get
+            [DynamicallyAccessedMembers(ComponentMemberTypes)]
+            public readonly Type Type;
+            public readonly Func<BaseComponent> Create;
+
+            public ComponentRegistration(
+                [DynamicallyAccessedMembers(ComponentMemberTypes)] Type type,
+                Func<BaseComponent> create)
             {
-                if (_componentTypes != null) return _componentTypes;
-
-                _componentTypes = new Dictionary<string, Type>();
-
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    Type[] types;
-                    try { types = asm.GetTypes(); }
-                    catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray()!; }
-
-                    foreach (var t in types)
-                    {
-                        if (t.IsAbstract || t == typeof(Transform) || !typeof(BaseComponent).IsAssignableFrom(t)) continue;
-                        _componentTypes[t.Name] = t;
-                    }
-                }
-
-                return _componentTypes;
+                Type = type;
+                Create = create;
             }
         }
+
+        private static readonly Dictionary<string, ComponentRegistration> _registrations = new();
+        private static readonly Dictionary<string, Type> _componentTypes = new();
+
+        static SceneSerializer()
+        {
+            RegisterComponent<Camera>();
+            RegisterComponent<EProbe>();
+            RegisterComponent<Light>();
+            RegisterComponent<MeshFilter>();
+            RegisterComponent<MeshRenderer>();
+            RegisterComponent<BasicCameraFlyScript>();
+            RegisterComponent<LookAtCamera>();
+            RegisterComponent<Spin>();
+        }
+
+        /// <summary>
+        /// Registers a component type for scene/prefab serialization. Built-in components
+        /// are registered automatically; addon components call this before loading scenes.
+        /// </summary>
+        public static void RegisterComponent<[DynamicallyAccessedMembers(ComponentMemberTypes)] T>()
+            where T : BaseComponent, new()
+        {
+            var type = typeof(T);
+            _registrations[type.Name] = new ComponentRegistration(type, static () => new T());
+            _componentTypes[type.Name] = type;
+        }
+
+        public static Dictionary<string, Type> ComponentTypes => _componentTypes;
 
         // -----------------------------------------------------------------
         // UUIDs
@@ -96,16 +119,54 @@ namespace Gears.World
             var scene = new Scene(name);
             SetUUID(scene, ReadUUID(root["UUID"], freshUUIDs));
 
+            // Load the bundles the scene says it uses before building objects, so
+            // asset references resolve while the components are constructed.
+            LoadUsedBundles(scene, root);
+
+            Camera? mainCamera = null;
+
             if (root["Objects"] is JsonArray objects)
             {
                 for (int i = 0; i < objects.Count; i++)
                 {
                     if (objects[i] is JsonObject node)
-                        scene.MakeGameObject(BuildGameObject(node, freshUUIDs));
+                    {
+                        var go = BuildGameObject(node, freshUUIDs);
+                        scene.MakeGameObject(go);
+                        mainCamera ??= FindMainCamera(go);
+                    }
                 }
             }
 
+            if (mainCamera != null)
+                scene.SetMainCamera(mainCamera);
+
             return scene;
+        }
+
+        private static void LoadUsedBundles(Scene scene, JsonObject root)
+        {
+            if (root["UsedAssets"] is not JsonArray usedAssets) return;
+
+            for (int i = 0; i < usedAssets.Count; i++)
+            {
+                if (usedAssets[i] is not JsonObject entry) continue;
+                SceneManager.RequireBundle(scene, ReadString(entry["Name"]), ReadString(entry["UUID"]));
+            }
+        }
+
+        private static Camera? FindMainCamera(GameObject go)
+        {
+            foreach (var camera in go.GetComponents<Camera>())
+                if (camera.IsMain) return camera;
+
+            foreach (var child in go.Children)
+            {
+                var found = FindMainCamera(child);
+                if (found != null) return found;
+            }
+
+            return null;
         }
 
         // Prefab files that the bundle loader found, by asset name. The text stays in
@@ -217,13 +278,13 @@ namespace Gears.World
                 return;
             }
 
-            if (!ComponentTypes.TryGetValue(typeName, out var type))
+            if (!_registrations.TryGetValue(typeName, out var registration))
             {
                 Logger.Instance.LogWarning($"Scene load: unknown component type '{typeName}' on '{go.Name}', skipped.");
                 return;
             }
 
-            var component = (BaseComponent)Activator.CreateInstance(type)!;
+            var component = registration.Create();
 
             // Fields are set before the component is attached, so Awake()/Start()
             // (fired inside GameObject.AddComponent) see real values, not defaults.
@@ -231,38 +292,58 @@ namespace Gears.World
             foreach (var field in fields)
             {
                 if (field.Key == "Type") continue;
-                SetMember(component, type, field.Key, field.Value);
+                SetMember(component, registration.Type, field.Key, field.Value);
             }
 
             go.AddComponent(component);
         }
 
-        private static void SetMember(BaseComponent component, Type type, string memberName, JsonNode? valueNode)
+        private static void SetMember(
+            BaseComponent component,
+            [DynamicallyAccessedMembers(ComponentMemberTypes)] Type type,
+            string memberName,
+            JsonNode? valueNode)
         {
             if (valueNode == null) return;
 
             var prop = type.GetProperty(memberName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
             if (prop != null && prop.CanWrite)
             {
-                prop.SetValue(component, ConvertValue(valueNode, prop.PropertyType));
+                object? converted = ConvertValue(valueNode, prop.PropertyType);
+                if (converted == null && IsNonNullableValueType(prop.PropertyType))
+                    return; // conversion failed; warning already logged, keep the default
+                prop.SetValue(component, converted);
                 return;
             }
 
             var field = type.GetField(memberName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
             if (field != null)
             {
-                field.SetValue(component, ConvertValue(valueNode, field.FieldType));
+                object? converted = ConvertValue(valueNode, field.FieldType);
+                if (converted == null && IsNonNullableValueType(field.FieldType))
+                    return; // conversion failed; warning already logged, keep the default
+                field.SetValue(component, converted);
                 return;
             }
 
             Logger.Instance.LogWarning($"Scene load: '{type.Name}' has no writable member '{memberName}', skipped.");
         }
 
+        private static bool IsNonNullableValueType(Type type) =>
+            type.IsValueType && Nullable.GetUnderlyingType(type) == null;
+
         private static object? ConvertValue(JsonNode node, Type targetType)
         {
             if (targetType == typeof(string)) return node.GetValue<string>();
             if (targetType == typeof(bool)) return node.GetValue<bool>();
+            if (targetType == typeof(byte)) return (byte)ReadInt(node);
+            if (targetType == typeof(sbyte)) return (sbyte)ReadInt(node);
+            if (targetType == typeof(short)) return (short)ReadInt(node);
+            if (targetType == typeof(ushort)) return (ushort)ReadInt(node);
             if (targetType == typeof(int)) return ReadInt(node);
+            if (targetType == typeof(uint)) return (uint)ReadInt(node);
+            if (targetType == typeof(long)) return (long)ReadInt(node);
+            if (targetType == typeof(ulong)) return (ulong)ReadInt(node);
             if (targetType == typeof(float)) return ReadFloat(node);
             if (targetType == typeof(double)) return (double)ReadFloat(node);
             if (targetType.IsEnum) return Enum.ToObject(targetType, ReadInt(node));
@@ -362,6 +443,9 @@ namespace Gears.World
         public static string Save(Scene scene)
         {
             var ctx = new SaveContext();
+            foreach (var bundle in scene.UsedBundles)
+                if (!ctx.Bundles.Contains(bundle)) ctx.Bundles.Add(bundle);
+
             var objects = new JsonArray();
 
             foreach (var go in scene.RootObjects)
@@ -453,22 +537,28 @@ namespace Gears.World
                 MathHelper.RadiansToDegrees(rad.Z));
         }
 
-        private static object? GetDefault(Type type, SaveContext ctx)
+        private static object? GetDefault(ComponentRegistration registration, SaveContext ctx)
         {
-            if (ctx.Defaults.TryGetValue(type, out var d)) return d;
+            if (ctx.Defaults.TryGetValue(registration.Type, out var d)) return d;
 
-            try { d = Activator.CreateInstance(type); }
-            catch (Exception) { d = null; }
-
-            ctx.Defaults[type] = d;
+            d = registration.Create();
+            ctx.Defaults[registration.Type] = d;
             return d;
         }
 
         private static JsonObject WriteComponent(BaseComponent component, SaveContext ctx)
         {
-            var type = component.GetType();
-            var obj = new JsonObject { ["Type"] = type.Name };
-            object? def = GetDefault(type, ctx);
+            var runtimeType = component.GetType();
+            var obj = new JsonObject { ["Type"] = runtimeType.Name };
+
+            if (!_registrations.TryGetValue(runtimeType.Name, out var registration))
+            {
+                Logger.Instance.LogWarning($"Scene save: component type '{runtimeType.Name}' is not registered, members skipped.");
+                return obj;
+            }
+
+            var type = registration.Type;
+            object? def = GetDefault(registration, ctx);
 
             foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
@@ -507,7 +597,14 @@ namespace Gears.World
         {
             if (type == typeof(string)) return JsonValue.Create((string)value);
             if (type == typeof(bool)) return JsonValue.Create((bool)value);
+            if (type == typeof(byte)) return JsonValue.Create((byte)value);
+            if (type == typeof(sbyte)) return JsonValue.Create((sbyte)value);
+            if (type == typeof(short)) return JsonValue.Create((short)value);
+            if (type == typeof(ushort)) return JsonValue.Create((ushort)value);
             if (type == typeof(int)) return JsonValue.Create((int)value);
+            if (type == typeof(uint)) return JsonValue.Create((uint)value);
+            if (type == typeof(long)) return JsonValue.Create((long)value);
+            if (type == typeof(ulong)) return JsonValue.Create((ulong)value);
             if (type == typeof(float)) return JsonValue.Create((float)value);
             if (type == typeof(double)) return JsonValue.Create((double)value);
             if (type.IsEnum) return JsonValue.Create((int)value);

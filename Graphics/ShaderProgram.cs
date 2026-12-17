@@ -82,9 +82,9 @@ namespace Gears.Graphics
             {
                 Logger.Instance.LogError("Reload failed – old shader program kept.");
             }
-}
+        }
 
-// Core program creation (shared by constructor and Reload)
+        // Core program creation (shared by constructor and Reload)
         private int CreateAndLinkProgram(string? vertexSource, string? fragmentSource,
                                          string? geometrySource, string? computeSource)
         {
@@ -480,6 +480,37 @@ namespace Gears.Graphics
 
                 case ShaderUniformType.Mat4:
                     if (value is Matrix4 m4) GL.UniformMatrix4(location, false, ref m4);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                // uvec and bvec arrive as Vector2i/3i/4i (material properties)
+                case ShaderUniformType.UIntVec2:
+                    if (value is Vector2i uv2) GL.Uniform2(location, (uint)uv2.X, (uint)uv2.Y);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.UIntVec3:
+                    if (value is Vector3i uv3) GL.Uniform3(location, (uint)uv3.X, (uint)uv3.Y, (uint)uv3.Z);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.UIntVec4:
+                    if (value is Vector4i uv4) GL.Uniform4(location, (uint)uv4.X, (uint)uv4.Y, (uint)uv4.Z, (uint)uv4.W);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.BoolVec2:
+                    if (value is Vector2i bv2) GL.Uniform2(location, bv2.X, bv2.Y);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.BoolVec3:
+                    if (value is Vector3i bv3) GL.Uniform3(location, bv3.X, bv3.Y, bv3.Z);
+                    else TypeMismatch(uniform, value);
+                    break;
+
+                case ShaderUniformType.BoolVec4:
+                    if (value is Vector4i bv4) GL.Uniform4(location, bv4.X, bv4.Y, bv4.Z, bv4.W);
                     else TypeMismatch(uniform, value);
                     break;
 

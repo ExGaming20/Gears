@@ -6,7 +6,30 @@ namespace Gears.World
 {
     public static class SceneManager
     {
-        private static readonly Dictionary<string, Func<Scene>> _registry = new();
+        private sealed class SceneEntry
+        {
+            public Func<Scene> Factory { get; }
+            public List<BundleRef> Bundles { get; } = new();
+
+            public SceneEntry(Func<Scene> factory)
+            {
+                Factory = factory ?? throw new ArgumentNullException(nameof(factory));
+            }
+        }
+
+        private readonly struct BundleRef
+        {
+            public string? Name { get; }
+            public string? UUID { get; }
+
+            public BundleRef(string? name, string? uuid)
+            {
+                Name = name;
+                UUID = uuid;
+            }
+        }
+
+        private static readonly Dictionary<string, SceneEntry> _registry = new();
 
         // Engine-wide, shared across every loaded scene - not owned by any
         // single Scene. Retained/released like any other Texture reference;
@@ -33,15 +56,87 @@ namespace Gears.World
         public static event Action<Scene>? SceneUnloaded;
         public static event Action<Scene?, Scene?>? ActiveSceneChanged;
 
-        public static void Register(string name, Func<Scene> factory)
+        public static void Register(string name, Func<Scene> factory) => Register(name, factory, null);
+
+        /// <summary>
+        /// Registers a scene together with the bundle that contains it. The bundle is
+        /// reloaded on demand when the scene is loaded after having been unloaded.
+        /// </summary>
+        public static void Register(string name, Func<Scene> factory, AssetBundle? bundle)
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("Scene name cannot be empty.", nameof(name));
-            _registry[name] = factory ?? throw new ArgumentNullException(nameof(factory));
+            if (factory == null) throw new ArgumentNullException(nameof(factory));
+
+            var entry = new SceneEntry(factory);
+            if (bundle != null) entry.Bundles.Add(new BundleRef(bundle.Name, bundle.UUID));
+            _registry[name] = entry;
         }
 
         public static void Unregister(string name) => _registry.Remove(name);
 
         public static bool IsRegistered(string name) => _registry.ContainsKey(name);
+
+        /// <summary>
+        /// Finds an already loaded asset bundle by UUID (preferred) or name.
+        /// </summary>
+        public static AssetBundle? FindLoadedBundle(string? name = null, string? uuid = null)
+        {
+            if (!string.IsNullOrEmpty(uuid))
+            {
+                foreach (var bundle in Game.Bundles)
+                    if (string.Equals(bundle.UUID, uuid, StringComparison.OrdinalIgnoreCase))
+                        return bundle;
+            }
+
+            if (!string.IsNullOrEmpty(name))
+            {
+                foreach (var bundle in Game.Bundles)
+                    if (string.Equals(bundle.Name, name, StringComparison.OrdinalIgnoreCase))
+                        return bundle;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Makes sure the bundle is loaded and records it as used by <paramref name="scene"/>.
+        /// The bundle is unloaded again once no loaded scene uses it.
+        /// </summary>
+        public static AssetBundle? RequireBundle(Scene scene, string? name, string? uuid = null)
+        {
+            ArgumentNullException.ThrowIfNull(scene);
+
+            AssetBundle? bundle = FindLoadedBundle(name, uuid);
+            if (bundle == null)
+            {
+                if (string.IsNullOrEmpty(name))
+                {
+                    Logger.Instance.LogWarning($"Scene '{scene.Name}': cannot load asset bundle (no name given, UUID '{uuid}').");
+                    return null;
+                }
+
+                bundle = AssetBundleLoader.LoadAssetBundle(name);
+
+                if (!string.IsNullOrEmpty(uuid) &&
+                    !string.Equals(bundle.UUID, uuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    Logger.Instance.LogWarning($"Scene '{scene.Name}': asset bundle '{name}' has UUID '{bundle.UUID}', scene expects '{uuid}'.");
+                }
+            }
+
+            scene.AddUsedBundle(bundle);
+            return bundle;
+        }
+
+        private static void EnsureEntryBundles(SceneEntry entry)
+        {
+            foreach (var bundleRef in entry.Bundles)
+            {
+                if (FindLoadedBundle(bundleRef.Name, bundleRef.UUID) != null) continue;
+                if (string.IsNullOrEmpty(bundleRef.Name)) continue;
+                AssetBundleLoader.LoadAssetBundle(bundleRef.Name);
+            }
+        }
 
         /// <summary>
         /// Loads the scene registered under <paramref name="name"/> and makes it active.
@@ -51,23 +146,52 @@ namespace Gears.World
         /// </summary>
         public static Scene LoadScene(string name, bool additive = false)
         {
-            if (!_registry.TryGetValue(name, out var factory))
+            if (!_registry.TryGetValue(name, out var entry))
                 throw new InvalidOperationException($"No scene registered under name '{name}'. Call SceneManager.Register first.");
 
+            // The scene's owning bundle may have been unloaded with a previous scene.
+            EnsureEntryBundles(entry);
+
+            var outgoingBundles = new List<AssetBundle>();
+
             if (!additive)
-                UnloadAll();
+            {
+                foreach (var loaded in _loaded)
+                    outgoingBundles.AddRange(loaded.UsedBundles);
 
-            Scene scene = factory();
-            scene.OnLoad();
-            _loaded.Add(scene);
-            SceneLoaded?.Invoke(scene);
+                UnloadAll(releaseBundles: false);
+            }
 
-            SetActiveScene(scene);
+            try
+            {
+                Scene scene = entry.Factory();
 
-            return scene;
+                foreach (var bundleRef in entry.Bundles)
+                {
+                    var bundle = FindLoadedBundle(bundleRef.Name, bundleRef.UUID);
+                    if (bundle != null) scene.AddUsedBundle(bundle);
+                }
+
+                scene.OnLoad();
+                _loaded.Add(scene);
+                SceneLoaded?.Invoke(scene);
+
+                SetActiveScene(scene);
+
+                return scene;
+            }
+            finally
+            {
+                // The old scenes are gone, but their bundles stay loaded until the next
+                // scene has been built and registered its UsedBundles; bundles the next
+                // scene also uses survive this sweep.
+                ReleaseBundles(outgoingBundles);
+            }
         }
 
-        public static void UnloadScene(Scene scene)
+        public static void UnloadScene(Scene scene) => UnloadScene(scene, releaseBundles: true);
+
+        private static void UnloadScene(Scene scene, bool releaseBundles)
         {
             if (scene == null || !_loaded.Remove(scene)) return;
 
@@ -76,6 +200,9 @@ namespace Gears.World
 
             if (ActiveScene == scene)
                 SetActiveScene(_loaded.Count > 0 ? _loaded[^1] : null);
+
+            if (releaseBundles)
+                ReleaseBundles(scene.UsedBundles);
         }
 
         public static void UnloadScene(string name)
@@ -84,10 +211,30 @@ namespace Gears.World
             if (scene != null) UnloadScene(scene);
         }
 
-        public static void UnloadAll()
+        public static void UnloadAll() => UnloadAll(releaseBundles: true);
+
+        private static void UnloadAll(bool releaseBundles)
         {
             for (int i = _loaded.Count - 1; i >= 0; i--)
-                UnloadScene(_loaded[i]);
+                UnloadScene(_loaded[i], releaseBundles);
+        }
+
+        private static bool IsBundleUsedByLoadedScene(AssetBundle bundle)
+        {
+            foreach (var scene in _loaded)
+                if (scene.UsesBundle(bundle)) return true;
+            return false;
+        }
+
+        private static void ReleaseBundles(IEnumerable<AssetBundle> bundles)
+        {
+            var seen = new HashSet<AssetBundle>();
+            foreach (var bundle in bundles)
+            {
+                if (bundle == null || !seen.Add(bundle)) continue;
+                if (IsBundleUsedByLoadedScene(bundle)) continue;
+                AssetBundleLoader.UnloadAssetBundle(bundle);
+            }
         }
 
         public static void SetActiveScene(Scene? scene)
@@ -117,13 +264,15 @@ namespace Gears.World
                 throw new ArgumentException("Scene name cannot be empty.", nameof(scene));
             ArgumentNullException.ThrowIfNull(gameObject);
 
-            if (!_registry.TryGetValue(scene, out var factory))
+            if (!_registry.TryGetValue(scene, out var entry))
                 throw new InvalidOperationException($"No scene registered under name '{scene}'. Call SceneManager.Register first.");
 
             if (gameObject.IsDestroyed)
                 throw new InvalidOperationException("Cannot attach a scene to a destroyed GameObject.");
 
-            Scene source = factory();
+            EnsureEntryBundles(entry);
+
+            Scene source = entry.Factory();
             source.OnLoad();
 
             foreach (var root in source.TakeRootObjects())

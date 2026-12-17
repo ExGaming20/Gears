@@ -13,7 +13,7 @@ namespace Gears.World.Components
         public float Far { get; set; } = 500f;
         public float Near { get; set; } = 0.1f;
 
-        public Vector3 Domein { get; set; } = Vector3.One; // the volume that gameobjects would even consider to use for the "nearest" EProbe
+        public Vector3 Domain { get; set; } = Vector3.One; // the volume that gameobjects would even consider to use for the "nearest" EProbe
 
         private static int _nextUUID = Guid.NewGuid().GetHashCode();
         private int _UUID;

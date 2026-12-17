@@ -6,7 +6,7 @@ Last updated: November 19, 2026
 
 The engine is still being worked on, so this README won't be updated every commit. I'll update it when there's a big change or if something breaks after a change.
 
-Also I have used the assistance of AI to write long scripts that I know the functionality of and to add simple script overviews. I do verify and moderate the code it gives and I dont just paste it into the project. I make sure that the code is correct and maintainable.
+Also I have used the assistance of AI to write long scripts that I know the functionality of and to add simple script overviews. I do verify and moderate the code it gives and I don't just paste it into the project. I make sure that the code is correct and maintainable.
 
 ## Status
 

@@ -216,7 +216,8 @@ namespace Gears
                 ReceiveShadows = receiveShadows,
                 CastShadows = castShadows,
                 ZWrite = zWrite,
-                Textures = textures.ToArray()
+                Textures = textures.ToArray(),
+                Properties = ParseProperties(doc.RootElement, name)
             };
 
             Shader? matchedShader = Game.Shaders.Find(s => s.Name == shaderName);
@@ -232,6 +233,118 @@ namespace Gears
 
             Game.Materials.Add(material);
             Game.MaterialByUUID[material.UUID] = material;
+        }
+
+        // ---- custom material properties (the "Properties" key of an .nlmf) ----
+        // Each entry becomes one uniform value that DrawMesh uploads when the shader declares that name.
+        // Value shapes written by the bundle maker: scalars as JSON numbers or bools, vectors as {X,Y,Z,W},
+        // matrices as a flat array in OpenTK constructor order (row by row, m11 m12 ... ).
+        private static Material._PropertyData[] ParseProperties(JsonElement root, string materialName)
+        {
+            if (!root.TryGetProperty("Properties", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+                return Array.Empty<Material._PropertyData>();
+
+            List<Material._PropertyData> list = new(arr.GetArrayLength());
+
+            foreach (JsonElement p in arr.EnumerateArray())
+            {
+                string name = p.TryGetProperty("Name", out JsonElement n) ? n.GetString() ?? "" : "";
+                string type = p.TryGetProperty("Type", out JsonElement t) ? t.GetString() ?? "" : "";
+                object? value = p.TryGetProperty("Value", out JsonElement v) ? ParsePropertyValue(type, v) : null;
+
+                if (name.Length == 0 || value == null)
+                {
+                    Logger.Instance.LogWarning($"Material '{materialName}': property '{name}' ({type}) skipped, unsupported type or bad value.");
+                    continue;
+                }
+
+                list.Add(new Material._PropertyData { Name = name, GlslType = type, Value = value });
+            }
+
+            return list.ToArray();
+        }
+
+        private static float PropF(JsonElement e, string key) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out JsonElement c) && c.ValueKind == JsonValueKind.Number ? c.GetSingle() : 0f;
+
+        private static int PropI(JsonElement e, string key) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out JsonElement c) && c.ValueKind == JsonValueKind.Number ? (int)Math.Round(c.GetDouble()) : 0;
+
+        private static int PropU(JsonElement e, string key) => Math.Max(0, PropI(e, key));
+
+        private static int PropB(JsonElement e, string key) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out JsonElement c) && c.ValueKind == JsonValueKind.True ? 1 : 0;
+
+        private static float[] PropMat(JsonElement v, int dim)
+        {
+            float[] m = new float[dim * dim];
+
+            if (v.ValueKind == JsonValueKind.Array && v.GetArrayLength() == m.Length)
+            {
+                int i = 0;
+                foreach (JsonElement x in v.EnumerateArray())
+                    m[i++] = x.ValueKind == JsonValueKind.Number ? x.GetSingle() : 0f;
+            }
+            else
+            {
+                for (int i = 0; i < dim; i++)
+                    m[i * dim + i] = 1f;
+            }
+
+            return m;
+        }
+
+        private static object? ParsePropertyValue(string type, JsonElement v)
+        {
+            switch (type)
+            {
+                case "float":
+                    return v.ValueKind == JsonValueKind.Number ? v.GetSingle() : 0f;
+                case "double":
+                    return v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0.0;
+                case "int":
+                    return v.ValueKind == JsonValueKind.Number ? (int)Math.Round(v.GetDouble()) : v.ValueKind == JsonValueKind.True ? 1 : 0;
+                case "uint":
+                    return v.ValueKind == JsonValueKind.Number ? (uint)Math.Max(0.0, Math.Round(v.GetDouble())) : 0u;
+                case "bool":
+                    return v.ValueKind == JsonValueKind.True || (v.ValueKind == JsonValueKind.Number && v.GetDouble() != 0.0);
+
+                case "vec2": return new Vector2(PropF(v, "X"), PropF(v, "Y"));
+                case "vec3": return new Vector3(PropF(v, "X"), PropF(v, "Y"), PropF(v, "Z"));
+                case "vec4": return new Vector4(PropF(v, "X"), PropF(v, "Y"), PropF(v, "Z"), PropF(v, "W"));
+
+                case "ivec2": return new Vector2i(PropI(v, "X"), PropI(v, "Y"));
+                case "ivec3": return new Vector3i(PropI(v, "X"), PropI(v, "Y"), PropI(v, "Z"));
+                case "ivec4": return new Vector4i(PropI(v, "X"), PropI(v, "Y"), PropI(v, "Z"), PropI(v, "W"));
+
+                // uvec and bvec are kept as Vector2i/3i/4i and converted when uploaded (see ShaderProgram)
+                case "uvec2": return new Vector2i(PropU(v, "X"), PropU(v, "Y"));
+                case "uvec3": return new Vector3i(PropU(v, "X"), PropU(v, "Y"), PropU(v, "Z"));
+                case "uvec4": return new Vector4i(PropU(v, "X"), PropU(v, "Y"), PropU(v, "Z"), PropU(v, "W"));
+
+                case "bvec2": return new Vector2i(PropB(v, "X"), PropB(v, "Y"));
+                case "bvec3": return new Vector3i(PropB(v, "X"), PropB(v, "Y"), PropB(v, "Z"));
+                case "bvec4": return new Vector4i(PropB(v, "X"), PropB(v, "Y"), PropB(v, "Z"), PropB(v, "W"));
+
+                case "mat2":
+                    {
+                        float[] m = PropMat(v, 2);
+                        return new Matrix2(m[0], m[1], m[2], m[3]);
+                    }
+                case "mat3":
+                    {
+                        float[] m = PropMat(v, 3);
+                        return new Matrix3(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+                    }
+                case "mat4":
+                    {
+                        float[] m = PropMat(v, 4);
+                        return new Matrix4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+                    }
+
+                default:
+                    return null;
+            }
         }
 
         public static void LoadMesh(string name, string path, int? explicitUUID = null)

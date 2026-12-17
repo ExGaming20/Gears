@@ -31,7 +31,8 @@
 
 	<Target Name="MoveNativeLibrariesToBinFolder" AfterTargets="Publish" Condition="'$(PublishAot)' == 'true'">
 		<ItemGroup>
-			<_NativeLibraryToMove Include="$(PublishDir)*.dll" />
+			<!-- Keep this list in sync with NativeLibraryPath.WhitelistedLibraryNames. -->
+			<_NativeLibraryToMove Include="$(PublishDir)glfw3.dll" Condition="Exists('$(PublishDir)glfw3.dll')" />
 		</ItemGroup>
 		<MakeDir Directories="$(PublishDir)bin" />
 		<Move SourceFiles="@(_NativeLibraryToMove)" DestinationFolder="$(PublishDir)bin" />

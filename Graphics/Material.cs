@@ -57,6 +57,10 @@ namespace Gears.Graphics
             }
         }
 
+        // Custom shader inputs from the "Properties" key of the .nlmf (written by the bundle maker).
+        // Values are boxed once at load time, so DrawMesh uploads them without allocating.
+        public _PropertyData[] Properties { get; set; } = Array.Empty<_PropertyData>();
+
         private static int _nextUUID = Guid.NewGuid().GetHashCode();
 
         public Material(int? explicitUUID = null)
@@ -94,6 +98,15 @@ namespace Gears.Graphics
             CCW,
             CW,
             Neither
+        }
+
+        public struct _PropertyData
+        {
+            public string Name { get; set; }
+            public string GlslType { get; set; }
+
+            // bool, int, uint, float, double, Vector2/3/4, Vector2i/3i/4i (ivec, uvec and bvec), Matrix2/3/4
+            public object Value { get; set; }
         }
 
         public struct _TextureData

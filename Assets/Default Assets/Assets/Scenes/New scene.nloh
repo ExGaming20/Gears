@@ -1,0 +1,169 @@
+{
+  "FormatVersion": 1,
+  "Type": "Scene",
+  "Name": "New scene",
+  "UUID": "80ecc106-93f6-4f0d-b801-93b38dd8e523",
+  "UsedAssets": [
+    {
+      "UUID": "df0c32f2-f59f-4e11-a89a-21fbbb53b125",
+      "Name": "Default Assets"
+    }
+  ],
+  "Objects": [
+    {
+      "UUID": "a9da001a-2ba0-47ba-8c2d-4e824dfd2ced",
+      "Name": "Camera",
+      "Components": [
+        {
+          "Type": "Camera",
+          "IsMain": true,
+          "FOV": 90,
+          "NearClip": 0.01,
+          "FarClip": 1000
+        },
+        {
+          "Type": "BasicCameraFlyScript",
+          "Speed": 7.5,
+          "ShiftSpeed": 15,
+          "Sensitivity": 0.25
+        }
+      ]
+    },
+    {
+      "UUID": "ac19523f-91c5-493f-9f98-91f9318f9631",
+      "Name": "cubeObj",
+      "Position": [0, 0, -5],
+      "Components": [
+        {
+          "Type": "MeshRenderer"
+        },
+        {
+          "Type": "MeshFilter",
+          "Mesh": "03ce226e-db4a-47aa-86f6-c7f2edd73ef6"
+        },
+        {
+          "Type": "Spin",
+          "Speed": 60
+        }
+      ],
+      "Children": [
+        {
+          "UUID": "89fb7943-c7d5-4885-bdae-b3f75408e93f",
+          "Name": "cubeObj2",
+          "Position": [0, 0, -10],
+          "Scale": [0.5, 0.5, 0.5],
+          "Components": [
+            {
+              "Type": "MeshRenderer"
+            },
+            {
+              "Type": "MeshFilter",
+              "Mesh": "03ce226e-db4a-47aa-86f6-c7f2edd73ef6"
+            },
+            {
+              "Type": "Spin",
+              "Speed": 30
+            }
+          ],
+          "Children": [
+            {
+              "UUID": "87159245-fa39-40bc-8cd8-53c8eaedb74a",
+              "Name": "cubeObj3",
+              "Position": [0, 0, 5],
+              "Scale": [0.5, 0.5, 0.5],
+              "Components": [
+                {
+                  "Type": "MeshRenderer"
+                },
+                {
+                  "Type": "MeshFilter",
+                  "Mesh": "03ce226e-db4a-47aa-86f6-c7f2edd73ef6"
+                },
+                {
+                  "Type": "Spin",
+                  "Speed": 120,
+                  "CCW": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "UUID": "200361c6-1ede-4e91-8446-033cbc9a0167",
+      "Name": "lightObj1",
+      "Position": [-5, 10, 0],
+      "Components": [
+        {
+          "Type": "Light",
+          "lightType": 1,
+          "color": [0, 1, 0, 1],
+          "intensity": 50,
+          "range": 50,
+          "shadowType": 1
+        }
+      ]
+    },
+    {
+      "UUID": "3a190273-c556-4d1f-883f-445025f3754a",
+      "Name": "lightObj2",
+      "Position": [10, 0, 0],
+      "Rotation": [-60, -35, 0],
+      "Components": [
+        {
+          "Type": "Light",
+          "lightType": 0,
+          "color": [1, 0, 0, 1],
+          "intensity": 0.5,
+          "range": 10,
+          "shadowType": 2
+        }
+      ]
+    },
+    {
+      "UUID": "1b31ab08-ed82-485a-8730-e653217ac17f",
+      "Name": "planeObj",
+      "Position": [0, -5, 0],
+      "Scale": [20, 1, 20],
+      "Components": [
+        {
+          "Type": "MeshRenderer"
+        },
+        {
+          "Type": "MeshFilter",
+          "Mesh": "0fe6a3c4-0ce9-45c8-9270-8b4822b49b0f"
+        }
+      ]
+    },
+    {
+      "UUID": "4a774312-bc02-46e8-a939-d14df56b39d5",
+      "Name": "CubeObj",
+      "Rotation": [45, 45, 0],
+      "Scale": [2, 2, 2],
+      "Components": [
+        {
+          "Type": "MeshRenderer"
+        },
+        {
+          "Type": "MeshFilter",
+          "Mesh": "ccf23848-e8d6-454b-8fcf-739dc04d53ee"
+        }
+      ]
+    },
+    {
+      "UUID": "f920a5d5-ec3d-4a5b-80e1-d1ef9fe4e9b3",
+      "Name": "EProbe",
+      "Position": [0, -2.5, 0],
+      "Components": [
+        {
+          "Type": "EProbe",
+          "Resolution": 128,
+          "Far": 50,
+          "Near": 0.1,
+          "Domain": [50, 50, 50]
+        }
+      ]
+    }
+  ]
+}

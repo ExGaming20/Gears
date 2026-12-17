@@ -6,6 +6,9 @@ namespace Gears.World.Components
     public class Camera : BaseComponent
     {
         private float _fov = 90f;
+        // When true the scene loader makes this the scene's main camera.
+        public bool IsMain { get; set; }
+
         private float _nearClip = 0.01f;
         private float _farClip = 1000f;
         private Matrix4 _viewMatrix = Matrix4.Identity;

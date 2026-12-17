@@ -113,6 +113,11 @@ namespace Gears.Graphics
                 textureUnit++;
             }
 
+            // Custom material properties. Set before the engine uniforms below, so a property can never
+            // override baseColor, metallic and the like.
+            foreach (Material._PropertyData prop in material.Properties)
+                SetSafeUniform(shader, prop.Name, prop.Value);
+
             SetSafeUniform(shader, "baseColor", material.BaseColor);
             SetSafeUniform(shader, "emissionColor", material.EmissionColor);
             SetSafeUniform(shader, "metallic", material.Metallic);

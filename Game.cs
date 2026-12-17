@@ -104,7 +104,7 @@ namespace Gears
             MissingMaterial = AssetLoader.ReturnMaterialMissing("Missing", Path.Combine("Fallback Assets", "Default Fallback Assets", "Assets", "Materials", "Missing"));
             MissingMesh = AssetLoader.ReturnMeshMissing("Missing", "Missing");
 
-            Bundles.Add(AssetBundleLoader.LoadAssetBundle("Default Assets"));
+            AssetBundleLoader.LoadAssetBundle("Default Assets");
 
             //AssetLoader.LoadAllAssets();
 
@@ -134,105 +134,111 @@ namespace Gears
 
             LightManager.RebuildStaticData();
 
-            var cameraObj = new GameObject(ActiveCameraName);
-            activeScene.MakeGameObject(cameraObj);
-            var camera = cameraObj.AddComponent<Camera>();
-            activeScene.SetMainCamera(camera);
-            cameraObj.AddComponent<BasicCameraFlyScript>();
+            //var cameraObj = new GameObject(ActiveCameraName);
+            //activeScene.MakeGameObject(cameraObj);
+            //var camera = cameraObj.AddComponent<Camera>();
+            //activeScene.SetMainCamera(camera);
+            //cameraObj.AddComponent<BasicCameraFlyScript>();
+            //
+            //var cubeObj = new GameObject("cube");
+            //activeScene.MakeGameObject(cubeObj);
+            //cubeObj.AddComponent<MeshRenderer>();
+            //cubeObj.AddComponent<MeshFilter>();
+            //cubeObj.AddComponent<Spin>();
+            //
+            //var cubeObj2 = new GameObject("cube2");
+            //activeScene.MakeGameObject(cubeObj2);
+            //cubeObj2.AddComponent<MeshRenderer>();
+            //cubeObj2.AddComponent<MeshFilter>();
+            //cubeObj2.AddComponent<Spin>();
+            //
+            //var cubeObj3 = new GameObject("cube3");
+            //activeScene.MakeGameObject(cubeObj3);
+            //cubeObj3.AddComponent<MeshRenderer>();
+            //cubeObj3.AddComponent<MeshFilter>();
+            //cubeObj3.AddComponent<Spin>();
+            //
+            //var lightObj1 = new GameObject("light");
+            //activeScene.MakeGameObject(lightObj1);
+            //lightObj1.AddComponent<Light>();
+            //
+            //var lightObj2 = new GameObject("Sun");
+            //activeScene.MakeGameObject(lightObj2);
+            //lightObj2.AddComponent<Light>();
+            //
+            //var UltraCube_mesh = FindLoadedAssets.FindMesh("UltraCube");
+            //var Plane_mesh = FindLoadedAssets.FindMesh("Plane");
+            //var Cube_mesh = FindLoadedAssets.FindMesh("Cube");
+            //var Arrow_mesh = FindLoadedAssets.FindMesh("Arrow");
+            //
+            //var EProbe_material = FindLoadedAssets.FindMaterial("EProbe");
+            //
+            //if (UltraCube_mesh != null)
+            //{
+            //    cubeObj.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
+            //    cubeObj2.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
+            //    cubeObj3.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
+            //}
+            //
+            //cubeObj3.GetComponent<Spin>().CCW = true;
+            //cubeObj3.GetComponent<Spin>().Speed = 120;
+            //cubeObj2.GetComponent<Spin>().Speed = 30;
+            //
+            //cubeObj.GetComponent<Transform>().Position = new Vector3(0, 0, -5);
+            //cubeObj2.GetComponent<Transform>().Position = new Vector3(0, 0, -10);
+            //cubeObj2.GetComponent<Transform>().Scale = Vector3.One / 2f;
+            //cubeObj3.GetComponent<Transform>().LocalScale = Vector3.One / 2f;
+            //
+            //cubeObj2.SetParent(cubeObj);
+            //cubeObj3.SetParent(cubeObj2);
+            //
+            //cubeObj3.GetComponent<Transform>().LocalPosition = new Vector3(0, 0, 5f);
+            //
+            //lightObj1.GetComponent<Light>().lightType = Light.LightType.Point;
+            //lightObj1.GetComponent<Transform>().Position = new Vector3(-5, 10, 0);
+            //lightObj1.GetComponent<Light>().range = 50f;
+            //lightObj1.GetComponent<Light>().intensity = 50f;
+            //lightObj1.GetComponent<Light>().color = new Color4(0f, 1f, 0f, 1f);
+            //lightObj1.GetComponent<Light>().shadowResolution = Light.ShadowResolution.Medium;
+            //
+            //lightObj2.GetComponent<Light>().lightType = Light.LightType.Directional;
+            //lightObj2.GetComponent<Light>().shadowType = Light.ShadowType.Soft;
+            //lightObj2.GetComponent<Transform>().Position = new Vector3(10, 0, 0);
+            //lightObj2.GetComponent<Transform>().EulerAngles = new Vector3(-60, 30, 0);
+            //lightObj2.GetComponent<Light>().intensity = 0.5f;
+            //lightObj2.GetComponent<Light>().color = new Color4(1f, 0f, 0f, 1f);
+            //lightObj2.GetComponent<Light>().shadowResolution = Light.ShadowResolution.High;
+            //
+            //var planeObj = new GameObject("plane");
+            //activeScene.MakeGameObject(planeObj);
+            //planeObj.AddComponent<MeshRenderer>();
+            //planeObj.AddComponent<MeshFilter>();
+            //planeObj.GetComponent<MeshFilter>().Mesh = Plane_mesh;
+            //planeObj.Transform.Position = new Vector3(0, -5, 0);
+            //planeObj.Transform.Scale = new Vector3(20, 1, 20);
+            //
+            //var CubeeObj = new GameObject("cube");
+            //activeScene.MakeGameObject(CubeeObj);
+            //CubeeObj.AddComponent<MeshRenderer>();
+            //CubeeObj.AddComponent<MeshFilter>();
+            //CubeeObj.GetComponent<MeshFilter>().Mesh = Cube_mesh;
+            //CubeeObj.Transform.Position = new Vector3(0, 0, 0);
+            //CubeeObj.Transform.Rotation = Quaternion.FromEulerAngles(MathHelper.DegreesToRadians(45), MathHelper.DegreesToRadians(45), MathHelper.DegreesToRadians(0));
+            //CubeeObj.Transform.Scale = new Vector3(2, 2, 2);
+            //
+            //var Eprob = new GameObject("Eprob");
+            //activeScene.MakeGameObject(Eprob);
+            //Eprob.AddComponent<EProbe>();
+            //Eprob.GetComponent<EProbe>().Far = 25f;
+            //Eprob.GetComponent<EProbe>().Near = 0.1f;
+            //Eprob.GetComponent<EProbe>().Resolution = 128;
+            //Eprob.Transform.Position = new Vector3(0, -2.5f, 0);
 
-            var cubeObj = new GameObject("cube");
-            activeScene.MakeGameObject(cubeObj);
-            cubeObj.AddComponent<MeshRenderer>();
-            cubeObj.AddComponent<MeshFilter>();
-            cubeObj.AddComponent<Spin>();
+            var loadedScene = SceneManager.LoadScene("New scene");
+            var cam = loadedScene.FindAllComponents<Camera>().FirstOrDefault();
+            if (cam != null) loadedScene.SetMainCamera(cam);
 
-            var cubeObj2 = new GameObject("cube2");
-            activeScene.MakeGameObject(cubeObj2);
-            cubeObj2.AddComponent<MeshRenderer>();
-            cubeObj2.AddComponent<MeshFilter>();
-            cubeObj2.AddComponent<Spin>();
-
-            var cubeObj3 = new GameObject("cube3");
-            activeScene.MakeGameObject(cubeObj3);
-            cubeObj3.AddComponent<MeshRenderer>();
-            cubeObj3.AddComponent<MeshFilter>();
-            cubeObj3.AddComponent<Spin>();
-
-            var lightObj1 = new GameObject("light");
-            activeScene.MakeGameObject(lightObj1);
-            lightObj1.AddComponent<Light>();
-
-            var lightObj2 = new GameObject("Sun");
-            activeScene.MakeGameObject(lightObj2);
-            lightObj2.AddComponent<Light>();
-
-            var UltraCube_mesh = FindLoadedAssets.FindMesh("UltraCube");
-            var Plane_mesh = FindLoadedAssets.FindMesh("Plane");
-            var Cube_mesh = FindLoadedAssets.FindMesh("Cube");
-            var Arrow_mesh = FindLoadedAssets.FindMesh("Arrow");
-
-            var EProbe_material = FindLoadedAssets.FindMaterial("EProbe");
-
-            if (UltraCube_mesh != null)
-            {
-                cubeObj.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
-                cubeObj2.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
-                cubeObj3.GetComponent<MeshFilter>().Mesh = UltraCube_mesh;
-            }
-
-            cubeObj3.GetComponent<Spin>().CCW = true;
-            cubeObj3.GetComponent<Spin>().Speed = 120;
-            cubeObj2.GetComponent<Spin>().Speed = 30;
-
-            cubeObj.GetComponent<Transform>().Position = new Vector3(0, 0, -5);
-            cubeObj2.GetComponent<Transform>().Position = new Vector3(0, 0, -10);
-            cubeObj2.GetComponent<Transform>().Scale = Vector3.One / 2f;
-            cubeObj3.GetComponent<Transform>().LocalScale = Vector3.One / 2f;
-
-            cubeObj2.SetParent(cubeObj);
-            cubeObj3.SetParent(cubeObj2);
-
-            cubeObj3.GetComponent<Transform>().LocalPosition = new Vector3(0, 0, 5f);
-
-            lightObj1.GetComponent<Light>().lightType = Light.LightType.Point;
-            lightObj1.GetComponent<Transform>().Position = new Vector3(-5, 10, 0);
-            lightObj1.GetComponent<Light>().range = 50f;
-            lightObj1.GetComponent<Light>().intensity = 50f;
-            lightObj1.GetComponent<Light>().color = new Color4(0f, 1f, 0f, 1f);
-            lightObj1.GetComponent<Light>().shadowResolution = Light.ShadowResolution.Medium;
-
-            lightObj2.GetComponent<Light>().lightType = Light.LightType.Directional;
-            lightObj2.GetComponent<Light>().shadowType = Light.ShadowType.Soft;
-            lightObj2.GetComponent<Transform>().Position = new Vector3(10, 0, 0);
-            lightObj2.GetComponent<Transform>().EulerAngles = new Vector3(-60, 30, 0);
-            lightObj2.GetComponent<Light>().intensity = 0.5f;
-            lightObj2.GetComponent<Light>().color = new Color4(1f, 0f, 0f, 1f);
-            lightObj2.GetComponent<Light>().shadowResolution = Light.ShadowResolution.High;
-
-            var planeObj = new GameObject("plane");
-            activeScene.MakeGameObject(planeObj);
-            planeObj.AddComponent<MeshRenderer>();
-            planeObj.AddComponent<MeshFilter>();
-            planeObj.GetComponent<MeshFilter>().Mesh = Plane_mesh;
-            planeObj.Transform.Position = new Vector3(0, -5, 0);
-            planeObj.Transform.Scale = new Vector3(20, 1, 20);
-
-            var CubeeObj = new GameObject("cube");
-            activeScene.MakeGameObject(CubeeObj);
-            CubeeObj.AddComponent<MeshRenderer>();
-            CubeeObj.AddComponent<MeshFilter>();
-            CubeeObj.GetComponent<MeshFilter>().Mesh = Cube_mesh;
-            CubeeObj.Transform.Position = new Vector3(0, 0, 0);
-            CubeeObj.Transform.Rotation = Quaternion.FromEulerAngles(MathHelper.DegreesToRadians(45), MathHelper.DegreesToRadians(45), MathHelper.DegreesToRadians(0));
-            CubeeObj.Transform.Scale = new Vector3(2, 2, 2);
-
-            var Eprob = new GameObject("Eprob");
-            activeScene.MakeGameObject(Eprob);
-            Eprob.AddComponent<EProbe>();
-            Eprob.GetComponent<EProbe>().Far = 25f;
-            Eprob.GetComponent<EProbe>().Near = 0.1f;
-            Eprob.GetComponent<EProbe>().Resolution = 128;
-            Eprob.Transform.Position = new Vector3(0, -2.5f, 0);
+            NativeLibraryPath.UnloadBlacklistedLibraries();
         }
 
         protected override void OnRenderFrame(FrameEventArgs args)
@@ -404,8 +410,8 @@ namespace Gears
             ProbeManager.Clear();
 
             Texture? skyBox = SceneManager.SkyBox;
-            SceneManager.SkyBox = null; // releases
-            skyBox?.Delete();           // SkyBox isn't in Game.Textures, so UnloadAllAssets below never touches it
+            SceneManager.SkyBox = null; 
+            skyBox?.Delete(); 
 
             AssetLoader.UnloadAllAssets();
 

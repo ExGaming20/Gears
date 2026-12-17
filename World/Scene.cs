@@ -14,6 +14,21 @@ namespace Gears.World
         public string Name { get; set; }
         public bool IsLoaded { get; private set; } = false;
 
+        private readonly List<AssetBundle> _usedBundles = new();
+        /// <summary>
+        /// Asset bundles this scene needs. SceneManager keeps these loaded while the
+        /// scene is loaded and unloads them once no loaded scene uses them.
+        /// </summary>
+        public IReadOnlyList<AssetBundle> UsedBundles => _usedBundles;
+
+        internal void AddUsedBundle(AssetBundle bundle)
+        {
+            if (bundle == null || _usedBundles.Contains(bundle)) return;
+            _usedBundles.Add(bundle);
+        }
+
+        internal bool UsesBundle(AssetBundle bundle) => _usedBundles.Contains(bundle);
+
         private readonly List<GameObject> _rootObjects = new();
         public IReadOnlyList<GameObject> RootObjects => _rootObjects.AsReadOnly();
 

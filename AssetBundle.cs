@@ -250,7 +250,7 @@ namespace Gears
                     // The file text stays in memory and each load parses it again. A scene or prefab
                     // file can then be loaded or attached many times, each time with new objects.
                     string sceneJson = File.ReadAllText(assetPath);
-                    SceneManager.Register(name, () => SceneSerializer.Load(sceneJson, name)); // keyed by Name, matching how Game.cs registers/loads scenes
+                    SceneManager.Register(name, () => SceneSerializer.Load(sceneJson, name), bundle); // keyed by Name, matching how Game.cs registers/loads scenes
                     break;
 
                 case "Prefab":
@@ -402,7 +402,7 @@ namespace Gears
             foreach (string metaFile in Directory.GetFiles(metadataRoot, "*.nlam", SearchOption.AllDirectories))
             {
                 AssetMeta? meta;
-                try { meta = JsonSerializer.Deserialize<AssetMeta>(File.ReadAllText(metaFile), ReadOptions); }
+                try { meta = JsonSerializer.Deserialize(File.ReadAllText(metaFile), AssetBundleJsonContext.Default.AssetMeta); }
                 catch (JsonException) { continue; } // already logged once on load
 
                 if (meta?.Type != null && meta.Name != null)
@@ -507,9 +507,10 @@ namespace Gears
                     }
 
                 case "Scene":
+                    // Keep the registration: SceneManager stores the owning bundle with the
+                    // scene entry and reloads it on demand if the scene is loaded again later.
                     if (SceneManager.IsLoaded(name))
-                        Logger.Instance.LogWarning($"UnloadAssetBundle '{bundle.Name}': scene '{name}' is still loaded; dropping the registration but leaving it running.");
-                    SceneManager.Unregister(name);
+                        Logger.Instance.LogWarning($"UnloadAssetBundle '{bundle.Name}': scene '{name}' is still loaded; unloaded its bundle anyway.");
                     break;
 
                 case "Prefab":

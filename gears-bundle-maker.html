@@ -1602,6 +1602,7 @@
         <header id="bar">
             <div class="brand"><svg class="i" style="width:20px;height:20px"><use href="#i-Component" /></svg>Gears bundle maker</div>
             <label class="field"><span>Bundle</span><input id="bundleName" type="text" spellcheck="false" aria-label="Bundle name"></label>
+            <button class="btn" id="btnBundleInfo" title="Show the bundle info (name, UUID, references) in the inspector">Bundle info</button>
             <div class="group">
                 <button class="btn" id="btnOpen">Open bundle</button>
                 <button class="btn" id="btnAddRef" title="Use another bundle's assets without copying them">Add reference bundle</button>
@@ -2155,6 +2156,7 @@
                 CastShadows: true,
                 ZWrite: true,
                 Textures: [],
+                Properties: [],
                 rest: {}
             };
         }
@@ -2237,6 +2239,10 @@
                 );
                 material.Textures.push(s);
             }
+            for (const q of Array.isArray(j.Properties) ? j.Properties : []) {
+                if (!isObj(q) || typeof q.Name !== 'string' || typeof q.Type !== 'string') continue;
+                material.Properties.push({ Name: q.Name, Type: q.Type, Value: propFromFile(q.Type, q.Value) });
+            }
             material.rest = pickRest(j, [
                 'Name',
                 'ShaderName',
@@ -2249,7 +2255,8 @@
                 'ReceiveShadows',
                 'CastShadows',
                 'ZWrite',
-                'Textures'
+                'Textures',
+                'Properties'
             ]);
             material.migrated = migrated;
             return material;
@@ -2279,6 +2286,8 @@
                     return Object.assign(x, t.rest);
                 })
             };
+            if (material.Properties.length)
+                o.Properties = material.Properties.map(q => ({ Name: q.Name, Type: q.Type, Value: propToFile(q.Type, q.Value) }));
             return json(Object.assign(o, material.rest));
         }
 
@@ -4796,6 +4805,11 @@ void main(){
             state.dirty = true;
             scheduleUI();
         }
+        // Deselects the asset (and unpins the settings) so the inspector shows the bundle info again
+        function showBundleInfo() {
+            state.pin = null;
+            select(null);
+        }
         function select(a) {
             state.sel = a || null;
             showAsset();
@@ -4918,9 +4932,10 @@ void main(){
             t.textContent = '';
             const rk = tkey(null, ''),
                 has = allFolders().size > 0;
-            const root = treeRow(state.bundle.name || 'Bundle', 'bundle', 0, rk, has, navIs(null, ''), () =>
-                goto(null, '')
-            );
+            const root = treeRow(state.bundle.name || 'Bundle', 'bundle', 0, rk, has, navIs(null, ''), () => {
+                goto(null, '');
+                showBundleInfo();
+            });
             addDrop(root, '');
             t.append(root);
             if (state.open.has(rk)) subtree(t, null, allFolders(), '', 1);
@@ -5675,7 +5690,7 @@ void main(){
             return details;
         }
 
-        function slotCard(a, material, slot, i, onChange) {
+        function slotCard(a, material, slot, i, onChange, uniformName) {
             const ui = slotState(slot);
             const textureAsset = findAsset('Texture', slot.TextureName);
             const thumb = el('div', {
@@ -5726,8 +5741,12 @@ void main(){
                 slot.SemanticName || 'Texture ' + (i + 1)
             ])[1];
 
-            const main = el('div', { class: 'slot-main' }, row('Type', typeSelect));
-            if (!knownType)
+            const main = el(
+                'div',
+                { class: 'slot-main' },
+                uniformName ? row('Input', el('span', { class: 'ro', text: uniformName, title: uniformName })) : row('Type', typeSelect)
+            );
+            if (!knownType && !uniformName)
                 main.append(
                     row(
                         'Name',
@@ -5776,19 +5795,22 @@ void main(){
                     el(
                         'div',
                         null,
-                        el(
-                            'button',
-                            {
-                                class: 'icon-btn',
-                                title: 'Remove ' + label,
-                                onclick: () => {
-                                    material.Textures.splice(i, 1);
-                                    onChange();
-                                    renderInspector();
-                                }
-                            },
-                            icon('x')
-                        )
+                        uniformName && material.Textures.indexOf(slot) < 0
+                            ? null
+                            : el(
+                                  'button',
+                                  {
+                                      class: 'icon-btn',
+                                      title: 'Remove ' + label,
+                                      onclick: () => {
+                                          const k = material.Textures.indexOf(slot);
+                                          if (k >= 0) material.Textures.splice(k, 1);
+                                          onChange();
+                                          renderInspector();
+                                      }
+                                  },
+                                  icon('x')
+                              )
                     )
                 ),
                 el(
@@ -5804,23 +5826,299 @@ void main(){
                 samplerSection(slot, ui, onChange)
             );
         }
+        // ---------- shader-driven material inputs ----------
+        // The Gears engine (DrawMesh.Draw) sets these uniforms by exact name. Everything else a shader declares
+        // is either a material texture (material_<semantic>) or a custom input.
+        const matUi = new WeakMap();
+        const ENGINE_UNIFORMS = Object.assign(Object.create(null), {
+            model: 'mat4',
+            view: 'mat4',
+            projection: 'mat4',
+            cameraPos: 'vec3',
+            timeSinceStart: 'float',
+            objectLayer: 'int',
+            textureCount: 'int',
+            tileCountXF: 'float',
+            zWrite: 'int',
+            shadowMap2D: 'sampler',
+            shadowMapCube: 'sampler',
+            skyBox: 'sampler',
+            probeColor: 'sampler',
+            probeDepth: 'sampler',
+            probePosition: 'vec3',
+            probeNear: 'float',
+            probeFar: 'float',
+            hasProbe: 'int'
+        });
+        // [material field, uniform name, type the engine sends]
+        const MAT_BIND = [
+            ['BaseColor', 'baseColor', 'vec4'],
+            ['EmissionColor', 'emissionColor', 'vec4'],
+            ['Metallic', 'metallic', 'float'],
+            ['Roughness', 'roughness', 'float']
+        ];
+        const COLOR_NAME = /colou?r|tint/i;
+        // int / uint uniforms with a flag-like name get a checkbox (0 or 1)
+        const FLAG_NAME = /^(has|use|uses|is|are|enable|enabled|disable|disabled|show|do|allow|flip|invert|toggle)([A-Z_0-9]|$)|(Enabled|Disabled|Flag|Toggle)$/;
+        // floats with these names get a 0..1 slider
+        const RANGE01 = /^(opacity|alpha|blend|mix|factor|smoothness|occlusion|cutoff)|(Opacity|Alpha|Blend|Mix|Factor|Smoothness|Occlusion|Cutoff|Strength01)$/;
+
+        const typeNorm = t => (/^[iu]?sampler/.test(t) ? 'sampler' : t);
+        function typeOk(got, want) {
+            got = typeNorm(got);
+            return got === want || (want === 'int' && got === 'bool');
+        }
+        // Returns { n, kind } (+ dim for matrices) for a GLSL uniform type, or null when the type has no editor.
+        // n = component count (0 for a sampler); kind = float | int | uint | bool | mat | sampler.
+        function propInfo(type) {
+            if (type.indexOf('[') >= 0) return null;
+            if (/^[iu]?sampler/.test(type)) return { n: 0, kind: 'sampler' };
+            if (type === 'float' || type === 'double') return { n: 1, kind: 'float' };
+            if (type === 'int') return { n: 1, kind: 'int' };
+            if (type === 'uint') return { n: 1, kind: 'uint' };
+            if (type === 'bool') return { n: 1, kind: 'bool' };
+            let m = /^(d|i|u|b)?vec([234])$/.exec(type);
+            if (m) {
+                const k = m[1];
+                return { n: +m[2], kind: k === 'b' ? 'bool' : k === 'i' ? 'int' : k === 'u' ? 'uint' : 'float' };
+            }
+            m = /^d?mat([234])$/.exec(type);
+            if (m) return { n: m[1] * m[1], kind: 'mat', dim: +m[1] };
+            return null;
+        }
+        function defPropValue(info, name) {
+            if (info.n === 1) return info.kind === 'bool' ? false : 0;
+            const v = [];
+            if (info.kind === 'mat') {
+                for (let i = 0; i < info.n; i++) v.push(i % (info.dim + 1) === 0 ? 1 : 0);
+                return v;
+            }
+            const one = info.kind === 'float' && COLOR_NAME.test(name) ? 1 : 0;
+            for (let i = 0; i < info.n; i++) v.push(info.kind === 'bool' ? false : one);
+            return v;
+        }
+        const PROP_KEYS = ['X', 'Y', 'Z', 'W'];
+        function propFromFile(type, value) {
+            const info = propInfo(type);
+            if (info === null) return value;
+            if (info.n === 1) return info.kind === 'bool' ? value === true : numOr(value, 0);
+            const v = defPropValue(info, '');
+            if (info.kind === 'mat') {
+                if (Array.isArray(value) && value.length === info.n) for (let i = 0; i < info.n; i++) v[i] = numOr(value[i], v[i]);
+            } else if (isObj(value))
+                for (let i = 0; i < info.n; i++) v[i] = info.kind === 'bool' ? value[PROP_KEYS[i]] === true : numOr(value[PROP_KEYS[i]], 0);
+            return v;
+        }
+        function propToFile(type, value) {
+            const info = propInfo(type);
+            if (info === null || info.n === 1) return typeof value === 'number' ? r6(value) : value;
+            if (info.kind === 'mat') return value.map(r6);
+            const o = {};
+            for (let i = 0; i < info.n; i++) o[PROP_KEYS[i]] = info.kind === 'bool' ? !!value[i] : r6(value[i]);
+            return o;
+        }
+        // Uniform list of a shader asset, or null when the shader is not found.
+        function shaderUniforms(name) {
+            const sh = name ? findAsset('Shader', name) : null;
+            if (!sh) return null;
+            if (!sh.ref && typeOf(sh).syncMeta) syncShaderUniforms(sh);
+            const ex = sh.extra || [];
+            for (let k = 0; k < ex.length; k++) if (ex[k].k === 'uniforms') return ex[k].v;
+            return [];
+        }
+        // Algorithm: single linear scan, first match wins (material fields, engine names, material_ samplers, value types)
+        // out = { bound[4], samplers, props, eng, orphans, bad }
+        function classifyUniforms(uni, out) {
+            for (let i = 0; i < uni.length; i++) {
+                const u = uni[i],
+                    name = u.name;
+                let k = 0;
+                while (k < 4 && MAT_BIND[k][1] !== name) k++;
+                if (k < 4) {
+                    out.bound[k] = u;
+                    if (!typeOk(u.type, MAT_BIND[k][2])) out.bad.push([name, u.type, MAT_BIND[k][2]]);
+                    continue;
+                }
+                const want = ENGINE_UNIFORMS[name];
+                if (want !== undefined) {
+                    out.eng.push(u);
+                    if (!typeOk(u.type, want)) out.bad.push([name, u.type, want]);
+                    continue;
+                }
+                const info = propInfo(u.type);
+                if (name.startsWith('material_')) {
+                    if (info !== null && info.kind === 'sampler') {
+                        out.samplers.push(u);
+                        continue;
+                    }
+                    if (/(Scale|Offset)$/.test(name) && u.type === 'vec2') {
+                        out.eng.push(u);
+                        continue;
+                    }
+                }
+                if (info === null) continue;
+                if (info.kind === 'sampler') out.orphans.push(u);
+                else out.props.push(u);
+            }
+        }
+        function findProp(material, u) {
+            for (let i = 0; i < material.Properties.length; i++) {
+                const p = material.Properties[i];
+                if (p.Name === u.name && p.Type === u.type) return p;
+            }
+            return null;
+        }
+        const intAt = (arr, i, onChange, min) =>
+            el('input', {
+                type: 'number',
+                step: 1,
+                min: min,
+                value: arr[i],
+                oninput: e => {
+                    let n = parseInt(e.target.value, 10);
+                    if (Number.isFinite(n)) {
+                        if (min !== undefined && n < min) n = min;
+                        arr[i] = n;
+                        onChange();
+                    }
+                }
+            });
+        // Picks the editor from the GLSL type, then refines it from the name (flag, color, 0..1 range)
+        function propRow(material, u, onChange) {
+            const info = propInfo(u.type);
+            let p = findProp(material, u);
+            if (!p) p = { Name: u.name, Type: u.type, Value: defPropValue(info, u.name) };
+            const keep = () => {
+                if (material.Properties.indexOf(p) < 0) material.Properties.push(p);
+                onChange();
+            };
+            const unsigned = info.kind === 'uint' ? 0 : undefined;
+            let ctrl;
+            if (info.n === 1 && info.kind === 'bool')
+                ctrl = inCheck(
+                    () => p.Value,
+                    v => {
+                        p.Value = v;
+                        keep();
+                    }
+                );
+            else if (info.n === 1 && (info.kind === 'int' || info.kind === 'uint') && FLAG_NAME.test(u.name))
+                ctrl = inCheck(
+                    () => p.Value !== 0,
+                    v => {
+                        p.Value = v ? 1 : 0;
+                        keep();
+                    }
+                );
+            else if (info.n === 1 && info.kind === 'float' && RANGE01.test(u.name))
+                ctrl = inRange(
+                    () => p.Value,
+                    v => {
+                        p.Value = v;
+                        keep();
+                    },
+                    0,
+                    1,
+                    0.01
+                );
+            else if (info.n === 1) {
+                const whole = info.kind !== 'float';
+                ctrl = inNum(
+                    () => p.Value,
+                    v => {
+                        p.Value = whole ? Math.max(unsigned === 0 ? 0 : -2147483648, Math.round(v)) : v;
+                        keep();
+                    },
+                    { step: whole ? 1 : 0.01, min: unsigned }
+                );
+            } else if (info.kind === 'mat') {
+                ctrl = el('div', { style: 'display:grid;grid-template-columns:repeat(' + info.dim + ',1fr);gap:4px' });
+                for (let i = 0; i < info.n; i++) ctrl.append(numAt(p.Value, i, keep));
+            } else if (info.kind === 'bool') {
+                ctrl = el('div', { class: 'pair' });
+                for (let i = 0; i < info.n; i++)
+                    ctrl.append(
+                        el('input', {
+                            type: 'checkbox',
+                            checked: p.Value[i],
+                            onchange: e => {
+                                p.Value[i] = e.target.checked;
+                                keep();
+                            }
+                        })
+                    );
+            } else if (info.kind === 'float' && info.n === 4 && COLOR_NAME.test(u.name)) ctrl = inColor(p.Value, keep, 'Alpha');
+            else if (info.kind === 'float' && info.n === 3 && COLOR_NAME.test(u.name))
+                ctrl = el('input', {
+                    type: 'color',
+                    value: toHex(p.Value),
+                    oninput: e => {
+                        fromHex(e.target.value, p.Value);
+                        keep();
+                    }
+                });
+            else {
+                ctrl = el('div', { class: 'pair' });
+                for (let i = 0; i < info.n; i++)
+                    ctrl.append(info.kind === 'float' ? numAt(p.Value, i, keep) : intAt(p.Value, i, keep, unsigned));
+            }
+            const r = row(u.name, ctrl);
+            r.title = u.type + ' ' + u.name;
+            return r;
+        }
+
         function materialSections(panel, asset) {
             const material = asset.data,
                 onChange = () => touch(asset);
+            let ui = matUi.get(material);
+            if (!ui) matUi.set(material, (ui = { engOpen: false }));
             panel.append(datalist('dl-tex', namesOf('Texture')), datalist('dl-shader', namesOf('Shader')));
-            const section = secEl('Surface');
-            section.append(
-                row(
-                    'Shader',
-                    inText(
-                        () => material.ShaderName,
-                        v => {
-                            material.ShaderName = v;
-                            onChange();
-                        },
-                        { list: 'dl-shader', ph: 'LitShaderURP' }
-                    )
-                ),
+
+            const uni = shaderUniforms(material.ShaderName),
+                driven = uni !== null && uni.length > 0,
+                cls = { bound: [null, null, null, null], samplers: [], props: [], eng: [], orphans: [], bad: [] },
+                bound = cls.bound,
+                samplers = cls.samplers,
+                props = cls.props;
+            if (driven) classifyUniforms(uni, cls);
+            const engineCount = cls.eng.length;
+
+            // ---- shader ----
+            const shaderIn = inText(
+                () => material.ShaderName,
+                v => {
+                    material.ShaderName = v;
+                    onChange();
+                },
+                { list: 'dl-shader', ph: 'LitShaderURP' }
+            );
+            shaderIn.addEventListener('change', () => renderInspector());
+            const shSec = secEl('Shader');
+            panel.append(shSec);
+            shSec.append(
+                row('Shader', shaderIn),
+                el('div', {
+                    class: 'note',
+                    text: driven
+                        ? props.length +
+                          ' inputs, ' +
+                          samplers.length +
+                          ' textures, ' +
+                          engineCount +
+                          ' set by the engine. Only inputs of this shader are shown.'
+                        : uni === null
+                            ? 'Shader not found. All inputs are shown.'
+                            : 'This shader declares no uniforms. All inputs are shown.'
+                })
+            );
+            for (const b of cls.bad)
+                shSec.append(
+                    el('div', { class: 'note warn', text: b[0] + ' is ' + b[1] + '. The engine sends ' + b[2] + ', so the upload fails.' })
+                );
+
+            // ---- render state (not uniforms, always shown) ----
+            const rs = secEl('Render state');
+            rs.append(
                 row(
                     'Render type',
                     inSelect(
@@ -5849,55 +6147,15 @@ void main(){
                         ]
                     )
                 ),
-                row('Base color', inColor(material.BaseColor, onChange, 'Alpha')),
                 row(
-                    'Emission',
-                    el('input', {
-                        type: 'color',
-                        value: toHex(material.EmissionColor),
-                        oninput: e => {
-                            fromHex(e.target.value, material.EmissionColor);
+                    'Z write',
+                    inCheck(
+                        () => material.ZWrite,
+                        v => {
+                            material.ZWrite = v;
                             onChange();
+                            renderInspector();
                         }
-                    })
-                ),
-                row(
-                    'Emission strength',
-                    inRange(
-                        () => material.EmissionColor[3],
-                        v => {
-                            material.EmissionColor[3] = v;
-                            onChange();
-                        },
-                        0,
-                        10,
-                        0.05
-                    )
-                ),
-                row(
-                    'Metallic',
-                    inRange(
-                        () => material.Metallic,
-                        v => {
-                            material.Metallic = v;
-                            onChange();
-                        },
-                        0,
-                        1,
-                        0.01
-                    )
-                ),
-                row(
-                    'Roughness',
-                    inRange(
-                        () => material.Roughness,
-                        v => {
-                            material.Roughness = v;
-                            onChange();
-                        },
-                        0,
-                        1,
-                        0.01
                     )
                 ),
                 row(
@@ -5919,52 +6177,223 @@ void main(){
                             onChange();
                         }
                     )
-                ),
-                row(
-                    'Z write',
-                    inCheck(
-                        () => material.ZWrite,
-                        v => {
-                            material.ZWrite = v;
-                            onChange();
-                            renderInspector();
-                        }
-                    )
                 )
             );
             if (material.SeeThroughType === 'Transparent' && material.ZWrite)
-                section.append(
-                    el('div', { class: 'note warn', text: 'Z write is on. Transparent materials usually turn it off.' })
-                );
-            panel.append(section);
+                rs.append(el('div', { class: 'note warn', text: 'Z write is on. Transparent materials usually turn it off.' }));
+            panel.append(rs);
 
-            const addSel = el(
-                'select',
-                {
-                    class: 'addsel',
-                    title: 'Add a texture slot',
-                    onchange: e => {
-                        const v = e.target.value;
-                        if (!v) return;
-                        const slot = defSlot(v === '__custom' ? '' : guessTexture(material, v), v === '__custom' ? '' : v);
-                        if (v === '__custom') slotState(slot).customType = true;
-                        material.Textures.push(slot);
-                        onChange();
-                        renderInspector();
-                    }
-                },
-                el('option', { value: '', text: 'Add texture...' }),
-                TEX_TYPES.map(([v, l]) => el('option', { value: v, text: l })),
-                el('option', { value: '__custom', text: 'Custom type' })
-            );
-            const t = secEl('Textures', addSel);
-            if (!material.Textures.length) t.append(el('div', { class: 'note', text: 'No textures.' }));
-            material.Textures.forEach((slot, i) => t.append(slotCard(asset, material, slot, i, onChange)));
-            if (material.migrated)
+            // ---- surface (engine-known fields; only the ones the shader has) ----
+            if (!driven || bound[0] || bound[1] || bound[2] || bound[3]) {
+                const sf = secEl('Surface');
+                if (!driven || bound[0]) sf.append(row('Base color', inColor(material.BaseColor, onChange, 'Alpha')));
+                if (!driven || bound[1])
+                    sf.append(
+                        row(
+                            'Emission',
+                            el('input', {
+                                type: 'color',
+                                value: toHex(material.EmissionColor),
+                                oninput: e => {
+                                    fromHex(e.target.value, material.EmissionColor);
+                                    onChange();
+                                }
+                            })
+                        ),
+                        row(
+                            'Emission strength',
+                            inRange(
+                                () => material.EmissionColor[3],
+                                v => {
+                                    material.EmissionColor[3] = v;
+                                    onChange();
+                                },
+                                0,
+                                10,
+                                0.05
+                            )
+                        )
+                    );
+                if (!driven || bound[2])
+                    sf.append(
+                        row(
+                            'Metallic',
+                            inRange(
+                                () => material.Metallic,
+                                v => {
+                                    material.Metallic = v;
+                                    onChange();
+                                },
+                                0,
+                                1,
+                                0.01
+                            )
+                        )
+                    );
+                if (!driven || bound[3])
+                    sf.append(
+                        row(
+                            'Roughness',
+                            inRange(
+                                () => material.Roughness,
+                                v => {
+                                    material.Roughness = v;
+                                    onChange();
+                                },
+                                0,
+                                1,
+                                0.01
+                            )
+                        )
+                    );
+                panel.append(sf);
+            }
+
+            if (!driven) {
+                const addSel = el(
+                    'select',
+                    {
+                        class: 'addsel',
+                        title: 'Add a texture slot',
+                        onchange: e => {
+                            const v = e.target.value;
+                            if (!v) return;
+                            const slot = defSlot(v === '__custom' ? '' : guessTexture(material, v), v === '__custom' ? '' : v);
+                            if (v === '__custom') slotState(slot).customType = true;
+                            material.Textures.push(slot);
+                            onChange();
+                            renderInspector();
+                        }
+                    },
+                    el('option', { value: '', text: 'Add texture...' }),
+                    TEX_TYPES.map(([v, l]) => el('option', { value: v, text: l })),
+                    el('option', { value: '__custom', text: 'Custom type' })
+                );
+                const t = secEl('Textures', addSel);
+                if (!material.Textures.length) t.append(el('div', { class: 'note', text: 'No textures.' }));
+                material.Textures.forEach((slot, i) => t.append(slotCard(asset, material, slot, i, onChange)));
+                if (material.migrated)
+                    t.append(
+                        el('div', { class: 'note warn', text: 'Old texture keys were converted to the ones the engine reads.' })
+                    );
+                panel.append(t);
+                return;
+            }
+
+            // ---- custom inputs (type of editor comes from the GLSL type and the name) ----
+            if (props.length) {
+                const inputs = secEl('Inputs');
+                inputs.append(
+                    el('div', {
+                        class: 'note',
+                        text: 'The engine does not set these yet. Values are saved in the material file (Properties).'
+                    })
+                );
+                for (let i = 0; i < props.length; i++) inputs.append(propRow(material, props[i], onChange));
+                panel.append(inputs);
+            }
+
+            // ---- textures: the engine binds samplers named material_<semantic> ----
+            const t = secEl('Textures'),
+                claimed = new Set();
+            if (!samplers.length && !cls.orphans.length)
                 t.append(
-                    el('div', { class: 'note warn', text: 'Old texture keys were converted to the ones the engine reads.' })
+                    el('div', { class: 'note', text: 'This shader has no material textures. The engine binds samplers named material_<semantic>.' })
+                );
+            for (let i = 0; i < samplers.length; i++) {
+                const sem = samplers[i].name.slice(9);
+                let slot = null;
+                for (let k = 0; k < material.Textures.length && !slot; k++) {
+                    const s = material.Textures[k];
+                    if (!claimed.has(s) && (s.SemanticName || s.TextureName) === sem) slot = s;
+                }
+                if (slot) claimed.add(slot);
+                else slot = defSlot('', sem);
+                const sl = slot;
+                t.append(
+                    slotCard(
+                        asset,
+                        material,
+                        sl,
+                        i,
+                        () => {
+                            if (material.Textures.indexOf(sl) < 0) material.Textures.push(sl);
+                            onChange();
+                        },
+                        samplers[i].name
+                    )
+                );
+            }
+            for (let i = 0; i < cls.orphans.length; i++)
+                t.append(
+                    el('div', {
+                        class: 'note warn',
+                        text:
+                            cls.orphans[i].name +
+                            ' (' +
+                            cls.orphans[i].type +
+                            ') is never bound: the engine only binds samplers named material_<semantic>.'
+                    })
                 );
             panel.append(t);
+
+            // ---- engine-provided (not part of the material) ----
+            if (engineCount) {
+                const det = el('details', { open: ui.engOpen }, el('summary', { text: 'Engine-provided (' + engineCount + ')' }));
+                det.addEventListener('toggle', () => {
+                    ui.engOpen = det.open;
+                });
+                det.append(
+                    el('div', {
+                        class: 'note',
+                        text: 'The engine sets these (matrices, camera, time, shadow maps, probes, tiling and offset). They are not part of the material.'
+                    })
+                );
+                for (let i = 0; i < cls.eng.length; i++)
+                    det.append(row(cls.eng[i].name, el('span', { class: 'ro', text: cls.eng[i].type })));
+                panel.append(el('div', { class: 'sec' }, det));
+            }
+
+            // ---- stored data the shader does not use (kept so nothing is lost) ----
+            const unusedSlots = [],
+                unusedProps = [];
+            for (let k = 0; k < material.Textures.length; k++)
+                if (!claimed.has(material.Textures[k])) unusedSlots.push(material.Textures[k]);
+            for (let k = 0; k < material.Properties.length; k++) {
+                const p = material.Properties[k];
+                let used = false;
+                for (let i = 0; i < props.length && !used; i++) used = props[i].name === p.Name && props[i].type === p.Type;
+                if (!used) unusedProps.push(p);
+            }
+            if (unusedSlots.length || unusedProps.length) {
+                const un = secEl('Not used by this shader');
+                for (const p of unusedProps)
+                    un.append(
+                        row(
+                            p.Name,
+                            el(
+                                'div',
+                                { class: 'pair' },
+                                el('span', { class: 'ro', text: p.Type + ' ' + JSON.stringify(p.Value) }),
+                                el(
+                                    'button',
+                                    {
+                                        class: 'icon-btn',
+                                        title: 'Remove ' + p.Name,
+                                        onclick: () => {
+                                            material.Properties.splice(material.Properties.indexOf(p), 1);
+                                            onChange();
+                                            renderInspector();
+                                        }
+                                    },
+                                    icon('x')
+                                )
+                            )
+                        )
+                    );
+                unusedSlots.forEach((slot, i) => un.append(slotCard(asset, material, slot, i, onChange)));
+                panel.append(un);
+            }
         }
 
         function shaderSection(panel, asset) {
@@ -6624,6 +7053,7 @@ void main(){
             $('#btnDelFolder').addEventListener('click', () => {
                 if (deleteFolder(state.nav.path)) refreshAll();
             });
+            $('#btnBundleInfo').addEventListener('click', showBundleInfo);
             $('#search').addEventListener('input', e => {
                 state.filter = e.target.value;
                 renderTiles();
@@ -6949,10 +7379,10 @@ void main(){
             icon:
                 '<circle cx="8" cy="3.6" r="1.8" fill="currentColor"/><circle cx="4" cy="12" r="1.8" fill="currentColor"/>' +
                 '<circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M8 5.4 4 10.2M8 5.4l4 4.8" stroke="currentColor" stroke-width="1.3" fill="none"/>',
-            extensions: ['json'],
+            extensions: ['nloh'],
             format: 'text',
             starter: () => json({ FormatVersion: 1, Type: 'Scene', Name: 'New scene', UUID: uuid4(), Objects: [] }),
-            editorTitle: 'Scene JSON',
+            editorTitle: 'Scene (.nloh)',
             editorLanguage: 'json',
             view: sceneFileView('No "Objects" array in this scene.'),
             problems: sceneFileProblems('Scene')
@@ -6966,11 +7396,11 @@ void main(){
             icon:
                 '<path d="M8 2 13 4.8v6.4L8 14 3 11.2V4.8z" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/>' +
                 '<path d="M3 4.8 8 7.6l5-2.8M8 7.6V14" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/>',
-            extensions: ['json'],
+            extensions: ['nloh'],
             format: 'text',
             starter: () =>
                 json({ FormatVersion: 1, Type: 'Prefab', Name: 'New prefab', UUID: uuid4(), Objects: [{ UUID: uuid4(), Name: 'New prefab' }] }),
-            editorTitle: 'Prefab JSON',
+            editorTitle: 'Prefab (.nloh)',
             editorLanguage: 'json',
             view: sceneFileView('No "Objects" array in this prefab.'),
             problems: sceneFileProblems('Prefab')

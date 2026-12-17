@@ -13,7 +13,7 @@ namespace Gears
     public readonly struct ProbeRenderData
     {
         public readonly Vector3 Position;
-        public readonly Vector3 Domein;
+        public readonly Vector3 Domain;
         public readonly Texture? Color;
         public readonly Texture? Depth;
         public readonly float Near;
@@ -23,7 +23,7 @@ namespace Gears
         {
             var tf = probe.Transform;
             Position = tf?.Position ?? Vector3.Zero;
-            Domein = probe.Domein;
+            Domain = probe.Domain;
             Color = probe.Color;
             Depth = probe.Depth;
             Near = probe.Near;
@@ -49,7 +49,7 @@ namespace Gears
 
         /// <summary>
         /// Finds the best EProbe for a world position. A probe "contains" the point if it's
-        /// within the probe's Domein box (half-extents, centered on the probe). Among probes that
+        /// within the probe's Domain box (half-extents, centered on the probe). Among probes that
         /// contain the point, the smallest-volume one wins (a small, specific probe should be
         /// preferred over a large, general one even if the large one's center happens to be
         /// closer) — distance only breaks ties between equal-volume probes. If none contain the
@@ -78,13 +78,13 @@ namespace Gears
                     bestOverallDistSq = distSq;
                 }
 
-                bool inDomein = MathF.Abs(delta.X) <= probe.Domein.X &&
-                                MathF.Abs(delta.Y) <= probe.Domein.Y &&
-                                MathF.Abs(delta.Z) <= probe.Domein.Z;
+                bool inDomain = MathF.Abs(delta.X) <= probe.Domain.X &&
+                                MathF.Abs(delta.Y) <= probe.Domain.Y &&
+                                MathF.Abs(delta.Z) <= probe.Domain.Z;
 
-                if (!inDomein) continue;
+                if (!inDomain) continue;
 
-                float volume = probe.Domein.X * probe.Domein.Y * probe.Domein.Z * 8f;
+                float volume = probe.Domain.X * probe.Domain.Y * probe.Domain.Z * 8f;
                 bool better = volume < bestContainingVolume ||
                               (volume == bestContainingVolume && distSq < bestContainingDistSq);
 
